@@ -30,6 +30,31 @@ SAM.gov entity API       ──► pipeline/sam.py        website, registration,
 * **SAM.gov** personal API keys allow 10 requests/day (1,000 with a SAM.gov role). Each request looks up 10
   companies; the app spends the daily budget on the largest target-size companies and keeps 2 for on-demand lookups.
 
+## Working the book
+
+* **Who's using the app:** tap the round initials button (top right) and pick or add your name. It's saved on that
+  device and stamped on every change you make. Everyone still opens the app with the one shared access code.
+* **Relationship designation** (on each company page): UQP, Prospect, Client, Former Client or Archive.
+  * **Prospect** must have an account owner (defaults to you).
+  * **Former Client** needs a note saying why they left; **Archive** needs a note saying why it was archived.
+  * Every change is kept in the company's history. Archived companies are hidden from the List and Map unless you
+    filter for Archive (they still show inside custom lists).
+* **Mine:** the companies where you're the account owner, filterable by designation.
+* **Lists:** custom lists the whole team shares. Add a company from its page, or use "Save these as a list" on any
+  search. Each list can be renamed, deleted or downloaded as CSV.
+* **Distance:** "📍 Near me" asks the browser for your location, then sorts nearest-first (List) or zooms to you (Map).
+  Filters → *Distance from me* limits results to 5–100 miles; cards, map pop-ups and company pages show miles away
+  with a Directions link. Your location stays in your browser; it is only sent with searches to sort by distance.
+
+Designations, bankers and lists live in their own tables, keyed by parent UEI, so the weekly data refresh never
+touches them.
+
+## Map tiles
+
+The basemap uses OpenStreetMap's tile server, which needs no key and is fine for a small team. For heavier use, sign
+up for a tile provider (MapTiler, Stadia, etc.) and set `MAP_TILE_URL` (e.g.
+`https://api.maptiler.com/maps/streets-v2/{z}/{x}/{y}.png?key=YOUR_KEY`) and `MAP_TILE_ATTRIBUTION` in Render.
+
 ## Hosting on Render
 
 `render.yaml` defines one Starter web service ($7/month) with a 5 GB disk ($0.25/GB/month) at `/var/data`.

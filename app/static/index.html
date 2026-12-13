@@ -22,7 +22,10 @@
   <nav class="views">
     <a href="#/list" data-view="list">List</a>
     <a href="#/map" data-view="map">Map</a>
+    <a href="#/mine" data-view="mine">Mine</a>
+    <a href="#/lists" data-view="lists">Lists</a>
   </nav>
+  <button class="me-btn" id="meBtn" title="Who's using GovConPro" aria-label="Choose banker"></button>
   <button class="icon-btn" id="infoBtn" title="About the data" aria-label="About the data">i</button>
 </header>
 
@@ -30,8 +33,10 @@
   <div class="search">
     <input id="q" type="search" placeholder="Search company, city, NAICS or UEI" autocomplete="off">
   </div>
+  <button class="btn ghost" id="nearBtn" title="Use my location">📍 <span id="nearLabel">Near me</span></button>
   <button class="btn ghost" id="filterBtn">Filters <span id="filterCount" class="count"></span></button>
   <select id="sort" aria-label="Sort by">
+    <option value="distance">Nearest to me</option>
     <option value="rev_latest">Latest FY federal $</option>
     <option value="growth">Growth vs prior FY</option>
     <option value="rev_peak">Peak year $</option>
@@ -45,6 +50,14 @@
 <aside class="sheet" id="filters" hidden>
   <div class="sheet-inner">
     <div class="sheet-head"><h3>Filters</h3><button class="btn ghost" id="closeFilters">Done</button></div>
+    <h4>Relationship</h4>
+    <div class="chips" id="statusChips"></div>
+    <p class="hint">Archived companies are hidden unless you pick Archive here.</p>
+    <h4>Account owner</h4>
+    <select id="ownerSel" class="full"></select>
+    <h4>Distance from me</h4>
+    <div class="chips" id="radiusChips"></div>
+    <p class="hint" id="radiusHint"></p>
     <h4>HQ state</h4>
     <div class="chips" id="stateChips"></div>
     <h4>Size (best of last 3 fiscal years)</h4>
@@ -61,6 +74,7 @@
 
 <main id="main">
   <section id="listView" class="view">
+    <div class="page-head" id="pageHead" hidden></div>
     <div class="summary" id="summary"></div>
     <div id="results" class="results"></div>
     <div class="more"><button class="btn ghost" id="moreBtn" hidden>Load more</button></div>
@@ -72,11 +86,13 @@
       <button class="btn primary small" id="areaBtn">List these companies</button>
     </div>
   </section>
+  <section id="listsView" class="view" hidden></section>
   <section id="detailView" class="view" hidden></section>
 </main>
 
 <div class="status" id="statusBar" hidden></div>
 <dialog id="infoDlg"></dialog>
+<dialog id="dlg"></dialog>
 
 <script src="/static/vendor/leaflet.js"></script>
 <script src="/static/vendor/leaflet.markercluster.js"></script>

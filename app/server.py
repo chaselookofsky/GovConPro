@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import io
 import json
+import math
 import logging
 import os
 import threading
@@ -16,6 +17,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from app import crm
 from pipeline import config, db, run, sam
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
@@ -25,6 +27,11 @@ ACCESS_CODE = os.environ.get("APP_ACCESS_CODE", "")
 COOKIE = "gcp_access"
 AUTO_REFRESH = os.environ.get("GOVCON_AUTO_REFRESH", "1") == "1"
 REFRESH_DAYS = int(os.environ.get("GOVCON_REFRESH_DAYS", "7"))
+# Basemap. OpenStreetMap's own tiles need no key and suit a small team. For heavier use, set MAP_TILE_URL to a
+# keyed provider (e.g. MapTiler or Stadia) and MAP_TILE_ATTRIBUTION to its credit line.
+TILE_URL = os.environ.get("MAP_TILE_URL", "https://tile.openstreetmap.org/{z}/{x}/{y}.png")
+TILE_ATTR = os.environ.get("MAP_TILE_ATTRIBUTION",
+                           '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors')
 
 @asynccontextmanager
 async def lifespan(_app):
@@ -97,21 +104,43 @@ def meta():
         "companies": c.execute("SELECT COUNT(*) FROM companies").fetchone()[0],
         "last_refresh": db.get_meta(c, "last_refresh"),
         "refresh": run.status,
+        "statuses": [{"key": k, "label": v, "note_required": k in crm.NOTE_REQUIRED,
+                      "owner_required": k in crm.OWNER_REQUIRED} for k, v in crm.STATUSES.items()],
+        "tiles": {"url": TILE_URL, "attribution": TILE_ATTR},
         "sam": {"configured": bool(config.SAM_API_KEY), "requests_left_today": sam.requests_left(c),
                 "cached": c.execute("SELECT COUNT(*) FROM sam_entities WHERE found=1").fetchone()[0]},
     }
 
 
 SORTS = {"rev_latest": "rev_latest", "rev_prior": "rev_prior", "rev_peak": "rev_peak", "total": "(total_prime+total_sub)",
-         "sub_latest": "sub_latest", "name": "name", "growth": "(rev_latest - rev_prior)", "locations": "n_locations"}
+         "sub_latest": "sub_latest", "name": "name", "growth": "(rev_latest - rev_prior)", "locations": "n_locations",
+         "updated": "r.updated_at"}
 FLAG_COLS = {"small", "woman", "veteran", "sdvosb", "c8a", "hubzone", "minority"}
 BANDS = ["Under $1M", "$1-10M", "$10-50M", "$50-250M", "$250M-2B", "$2B+"]
+FROM = "companies LEFT JOIN relationships r ON r.company_id = companies.id"
+MILES_PER_DEG = 69.05
 
 
-def _where(q: dict):
+def _me(req: Request):
+    """The banker using the app, from the X-Banker header the app sends (chosen on the device)."""
+    return crm.banker(con(), req.headers.get("x-banker"))
+
+
+def _near(q: dict):
+    """Distance from the banker's location: (squared-distance SQL, args) or None.
+    Uses a flat-earth approximation, which is accurate to well under 1% at these distances."""
+    try:
+        lat, lon = (float(x) for x in q["near"].split(","))
+    except (KeyError, ValueError, AttributeError):
+        return None
+    k = math.cos(math.radians(lat))
+    return "((lat - ?) * (lat - ?) + (lon - ?) * (lon - ?) * ?)", [lat, lat, lon, lon, k * k], (lat, lon, k)
+
+
+def _where(q: dict, me=None):
     w, args = [], []
     if q.get("q"):
-        w.append("(name LIKE ? OR city LIKE ? OR top_naics LIKE ? OR id = ?)")
+        w.append("(name LIKE ? OR city LIKE ? OR top_naics LIKE ? OR companies.id = ?)")
         s = f"%{q['q'].strip()}%"
         args += [s, s, s, q["q"].strip().upper()]
     states = [s for s in (q.get("states") or "").split(",") if s]
@@ -141,38 +170,97 @@ def _where(q: dict):
         s, wl, n, e = (float(x) for x in q["bbox"].split(","))
         w.append("lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?")
         args += [s, n, wl, e]
+    # Relationship designation: any of the chosen statuses; "none" means not designated yet.
+    statuses = [s for s in (q.get("status") or "").split(",") if s in crm.STATUSES or s == "none"]
+    if statuses:
+        parts = []
+        real = [s for s in statuses if s != "none"]
+        if real:
+            parts.append(f"r.status IN ({','.join('?' * len(real))})")
+            args += real
+        if "none" in statuses:
+            parts.append("r.status IS NULL")
+        w.append("(" + " OR ".join(parts) + ")")
+    owner = q.get("owner")
+    if owner == "me":
+        w.append("r.owner_id = ?")
+        args.append(me["id"] if me else -1)
+    elif owner == "none":
+        w.append("r.owner_id IS NULL")
+    elif owner:
+        w.append("r.owner_id = ?")
+        args.append(int(owner))
+    if q.get("list"):
+        w.append("companies.id IN (SELECT company_id FROM list_items WHERE list_id = ?)")
+        args.append(int(q["list"]))
+    # Archived companies drop out of everyday views; ask for them by status, or open a list that has them.
+    if not statuses and not q.get("list"):
+        w.append("(r.status IS NULL OR r.status <> 'archive')")
+    near = _near(q)
+    if near and q.get("radius"):
+        miles = float(q["radius"])
+        w.append(f"lat IS NOT NULL AND {near[0]} <= ?")
+        args += near[1] + [(miles / MILES_PER_DEG) ** 2]
     return ("WHERE " + " AND ".join(w)) if w else "", args
 
 
-LIST_COLS = ("id, name, city, state, zip, lat, lon, rev_latest, prime_latest, sub_latest, rev_prior, rev_peak, "
+def _order(q: dict):
+    """ORDER BY clause and its args. Nearest-first needs the banker's location."""
+    direction = "ASC" if q.get("dir") == "asc" else "DESC"
+    if q.get("sort") == "distance":
+        near = _near(q)
+        if near:
+            return f"lat IS NULL, {near[0]} ASC, companies.id", near[1]
+        q = {**q, "sort": "rev_latest"}
+    order = SORTS.get(q.get("sort", "rev_latest"), "rev_latest")
+    if q.get("sort") == "name":
+        direction = "ASC" if q.get("dir") != "desc" else "DESC"
+    return f"{order} {direction}, companies.id", []
+
+
+def _miles(q: dict, lat, lon):
+    near = _near(q)
+    if not near or lat is None:
+        return None
+    a, b, k = near[2]
+    return round(MILES_PER_DEG * math.sqrt((lat - a) ** 2 + ((lon - b) * k) ** 2), 1)
+
+
+LIST_COLS = ("companies.id, name, city, state, zip, lat, lon, rev_latest, prime_latest, sub_latest, rev_prior, rev_peak, "
              "total_prime, total_sub, first_fy, last_fy, n_locations, size_band, top_naics, top_agency, hq_inferred, "
-             "small, woman, veteran, sdvosb, c8a, hubzone, minority")
+             "small, woman, veteran, sdvosb, c8a, hubzone, minority, r.status, r.owner_id, "
+             "(SELECT name FROM bankers b WHERE b.id = r.owner_id) owner_name")
 
 
 @app.get("/api/companies")
 def companies(request: Request):
     q = dict(request.query_params)
-    where, args = _where(q)
-    order = SORTS.get(q.get("sort", "rev_latest"), "rev_latest")
-    direction = "ASC" if q.get("dir") == "asc" else "DESC"
+    where, args = _where(q, _me(request))
+    order, oargs = _order(q)
     limit = min(int(q.get("limit", 50)), 500)
     offset = int(q.get("offset", 0))
     c = con()
-    total = c.execute(f"SELECT COUNT(*), SUM(prime_latest), SUM(sub_latest) FROM companies {where}", args).fetchone()
-    rows = c.execute(f"SELECT {LIST_COLS} FROM companies {where} ORDER BY {order} {direction}, id LIMIT ? OFFSET ?",
-                     args + [limit, offset]).fetchall()
-    return {"total": total[0], "area_prime_latest": total[1] or 0, "area_sub_latest": total[2] or 0,
-            "rows": [dict(r) for r in rows]}
+    if q.get("ids_only") == "1":  # for "save these results as a list"
+        return [r[0] for r in c.execute(f"SELECT companies.id FROM {FROM} {where} ORDER BY {order} LIMIT 5000", args + oargs)]
+    total = c.execute(f"SELECT COUNT(*), SUM(prime_latest), SUM(sub_latest) FROM {FROM} {where}", args).fetchone()
+    rows = c.execute(f"SELECT {LIST_COLS} FROM {FROM} {where} ORDER BY {order} LIMIT ? OFFSET ?",
+                     args + oargs + [limit, offset]).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["miles"] = _miles(q, d["lat"], d["lon"])
+        out.append(d)
+    return {"total": total[0], "area_prime_latest": total[1] or 0, "area_sub_latest": total[2] or 0, "rows": out}
 
 
 @app.get("/api/map")
 def map_points(request: Request):
     q = dict(request.query_params)
-    where, args = _where(q)
+    where, args = _where(q, _me(request))
     where = (where + " AND " if where else "WHERE ") + "lat IS NOT NULL"
-    rows = con().execute(f"SELECT id, name, lat, lon, rev_latest, size_band FROM companies {where} "
+    rows = con().execute(f"SELECT companies.id, name, lat, lon, rev_latest, size_band, r.status FROM {FROM} {where} "
                          f"ORDER BY rev_latest DESC LIMIT 20000", args).fetchall()
-    return [[r["id"], r["name"], r["lat"], r["lon"], r["rev_latest"], r["size_band"]] for r in rows]
+    return [[r["id"], r["name"], r["lat"], r["lon"], r["rev_latest"], r["size_band"], r["status"]] for r in rows]
 
 
 @app.get("/api/companies/{cid}")
@@ -195,6 +283,9 @@ def company(cid: str):
         f"GROUP BY name ORDER BY last_date DESC LIMIT 15", ueis)] if ueis else []
     d["sam"] = sam.get(c, d["hq_uei"])
     d["sam_available"] = bool(config.SAM_API_KEY) and sam.requests_left(c) > 0
+    d["relationship"] = crm.relationship(c, cid)
+    d["history"] = crm.history(c, cid)
+    d["lists"] = crm.lists(c, company_id=cid)
     return d
 
 
@@ -215,28 +306,118 @@ def company_sam(cid: str):
 @app.get("/api/export.csv")
 def export(request: Request):
     q = dict(request.query_params)
-    where, args = _where(q)
-    order = SORTS.get(q.get("sort", "rev_latest"), "rev_latest")
+    where, args = _where(q, _me(request))
+    order, oargs = _order(q)
     c = con()
     fy = int(db.get_meta(c, "latest_fy", config.current_fy() - 1))
-    rows = c.execute(f"""SELECT c.*, s.data sam FROM companies c LEFT JOIN sam_entities s ON s.uei = c.hq_uei
-                         {where} ORDER BY {order} DESC LIMIT 20000""", args)
+    rows = c.execute(f"""SELECT companies.*, r.status, r.note rel_note, r.updated_at rel_updated,
+                                (SELECT name FROM bankers b WHERE b.id = r.owner_id) owner_name, s.data sam
+                         FROM {FROM} LEFT JOIN sam_entities s ON s.uei = companies.hq_uei
+                         {where} ORDER BY {order} LIMIT 20000""", args + oargs)
+    near = _near(q) is not None
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["Company", "Parent UEI", "HQ address", "City", "State", "ZIP", f"FY{fy} federal $", f"FY{fy} prime $",
+    w.writerow(["Company", "Parent UEI", "Relationship", "Account owner", "Relationship note", "Designated on",
+                "HQ address", "City", "State", "ZIP", *(["Miles away"] if near else []),
+                f"FY{fy} federal $", f"FY{fy} prime $",
                 f"FY{fy} sub $", f"FY{fy - 1} federal $", "Peak year $", "All-years prime $", "All-years sub $",
                 "First FY", "Last FY", "Size band", "Locations", "Top NAICS", "Top agency", "Small", "8(a)", "WOSB",
                 "SDVOSB", "HUBZone", "Veteran", "Website", "SAM contacts"])
     for r in rows:
         s = json.loads(r["sam"]) if r["sam"] else {}
         pocs = "; ".join(f"{p['name']} ({p['role']})" for p in s.get("points_of_contact", []))
-        w.writerow([r["name"], r["id"], r["address"], r["city"], r["state"], r["zip"], round(r["rev_latest"]),
+        w.writerow([r["name"], r["id"], crm.STATUSES.get(r["status"], ""), r["owner_name"] or "", r["rel_note"] or "",
+                    (r["rel_updated"] or "")[:10], r["address"], r["city"], r["state"], r["zip"],
+                    *([_miles(q, r["lat"], r["lon"]) or ""] if near else []), round(r["rev_latest"]),
                     round(r["prime_latest"]), round(r["sub_latest"]), round(r["rev_prior"]), round(r["rev_peak"]),
                     round(r["total_prime"]), round(r["total_sub"]), r["first_fy"], r["last_fy"], r["size_band"],
                     r["n_locations"], r["top_naics"], r["top_agency"], *("Y" if r[f] else "" for f in
                     ("small", "c8a", "woman", "sdvosb", "hubzone", "veteran")), s.get("website") or "", pocs])
     name = f"govconpro-{datetime.now().strftime('%Y%m%d')}.csv"
     return Response(buf.getvalue(), media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+# ---- bankers, relationship designations, custom lists ----
+def _rule(fn, *a, **kw):
+    try:
+        return fn(*a, **kw)
+    except crm.RuleError as e:
+        raise HTTPException(400, str(e))
+
+
+def _company_exists(cid):
+    if not con().execute("SELECT 1 FROM companies WHERE id=?", (cid,)).fetchone():
+        raise HTTPException(404, "Company not found")
+
+
+@app.get("/api/bankers")
+def list_bankers(all: int = 0):
+    return crm.bankers(con(), include_inactive=bool(all))
+
+
+@app.post("/api/bankers")
+async def create_banker(req: Request):
+    b = await req.json()
+    return _rule(crm.add_banker, con(), b.get("name"), b.get("email"))
+
+
+@app.patch("/api/bankers/{bid}")
+async def edit_banker(bid: int, req: Request):
+    b = await req.json()
+    return _rule(crm.update_banker, con(), bid, name=b.get("name"), email=b.get("email"), active=b.get("active"))
+
+
+@app.put("/api/companies/{cid}/relationship")
+async def put_relationship(cid: str, req: Request):
+    _company_exists(cid)
+    b = await req.json()
+    me = _me(req)
+    rel = _rule(crm.set_relationship, con(), cid, b.get("status"), owner_id=b.get("owner_id"), note=b.get("note"),
+                changed_by=me["id"] if me else None)
+    return {"relationship": rel, "history": crm.history(con(), cid)}
+
+
+@app.get("/api/lists")
+def get_lists():
+    return crm.lists(con())
+
+
+@app.post("/api/lists")
+async def new_list(req: Request):
+    b = await req.json()
+    me = _me(req)
+    c = con()
+    lst = _rule(crm.create_list, c, b.get("name"), created_by=me["id"] if me else None)
+    if b.get("company_ids"):
+        crm.add_to_list(c, lst["id"], [str(x) for x in b["company_ids"]][:5000], added_by=me["id"] if me else None)
+    return lst
+
+
+@app.patch("/api/lists/{lid}")
+async def edit_list(lid: int, req: Request):
+    b = await req.json()
+    return _rule(crm.rename_list, con(), lid, b.get("name"))
+
+
+@app.delete("/api/lists/{lid}")
+def drop_list(lid: int):
+    _rule(crm.delete_list, con(), lid)
+    return {"ok": True}
+
+
+@app.post("/api/lists/{lid}/companies")
+async def list_add(lid: int, req: Request):
+    b = await req.json()
+    me = _me(req)
+    ids = [str(x) for x in (b.get("company_ids") or [])][:5000]
+    _rule(crm.add_to_list, con(), lid, ids, added_by=me["id"] if me else None)
+    return {"ok": True, "added": len(ids)}
+
+
+@app.delete("/api/lists/{lid}/companies/{cid}")
+def list_remove(lid: int, cid: str):
+    crm.remove_from_list(con(), lid, cid)
+    return {"ok": True}
 
 
 @app.post("/api/admin/refresh")

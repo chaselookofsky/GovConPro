@@ -7,11 +7,27 @@
   const FLAGS = {small: 'Small business', c8a: '8(a)', woman: 'Woman-owned', sdvosb: 'SDVOSB', veteran: 'Veteran-owned', hubzone: 'HUBZone', minority: 'Minority-owned'};
   const SHORT = {small: 'Small', c8a: '8(a)', woman: 'WOSB', sdvosb: 'SDVOSB', veteran: 'Veteran', hubzone: 'HUBZone', minority: 'Minority'};
   const BAND_COLORS = {'Under $1M': '#9fb3cf', '$1-10M': '#5b84b8', '$10-50M': '#2c5d99', '$50-250M': '#16335c', '$250M-2B': '#d4a944', '$2B+': '#b0412e'};
+  const STATUS_COLORS = {uqp: '#7d6bb3', prospect: '#2a7de1', client: '#1f8a5b', former: '#c26a1b', archive: '#80868f'};
+  const RADII = [5, 10, 25, 50, 100];
+  const store = {
+    get: (k, d = null) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+    set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+  };
 
-  const saved = (() => { try { return JSON.parse(localStorage.getItem('gcp_filters') || 'null'); } catch { return null; } })();
-  const F = Object.assign({q: '', states: [], bands: [...TARGET_BANDS], flags: [], active: false, naics: '', sort: 'rev_latest', bbox: ''}, saved || {});
+  const saved = store.get('gcp_filters');
+  const F = Object.assign({q: '', states: [], bands: [...TARGET_BANDS], flags: [], active: false, naics: '', sort: 'rev_latest', bbox: '',
+    status: [], owner: '', radius: 0}, saved || {});
   F.bbox = '';
   let meta = null, rows = [], total = 0, offset = 0, map = null, cluster = null, lastListHash = '#/list';
+  // What the list view is showing: every company, the banker's own book, or one custom list.
+  let mode = {kind: 'all'};
+  let mineStatus = '';           // status chip on the "Mine" page
+  let bankers = [];              // active bankers
+  let me = store.get('gcp_banker'); // {id, name} of the banker using this device
+  let here = store.get('gcp_here'); // {lat, lon, acc, at} last known location of this device
+  let hereLayer = null, radiusLayer = null;
+  const STATUS = () => Object.fromEntries((meta?.statuses || []).map((x) => [x.key, x]));
+  const statusLabel = (k) => STATUS()[k]?.label || '';
 
   const money = (v) => {
     const a = Math.abs(v || 0), sign = v < 0 ? '−' : '';
@@ -22,9 +38,22 @@
   };
   const title = (s) => String(s || '').toLowerCase().replace(/\b([a-z])/g, (m) => m.toUpperCase())
     .replace(/\b(Llc|Inc|Lp|Llp|Pllc|Usa|Us|Jv|Ii|Iii|Iv|Dba|Pc|Ltd|Co)\b/g, (m) => m.toUpperCase().replace('LTD', 'Ltd').replace('CO', 'Co'));
-  const saveF = () => { try { localStorage.setItem('gcp_filters', JSON.stringify({...F, bbox: ''})); } catch {} };
+  const saveF = () => store.set('gcp_filters', {...F, bbox: ''});
+  const miles = (m) => m == null ? '' : m < 10 ? `${m.toFixed(1)} mi` : `${Math.round(m)} mi`;
+  // Straight-line miles between two points (haversine).
+  const distance = (a, b, c, d) => {
+    const r = Math.PI / 180, x = Math.sin(((c - a) * r) / 2) ** 2 + Math.cos(a * r) * Math.cos(c * r) * Math.sin(((d - b) * r) / 2) ** 2;
+    return 3958.8 * 2 * Math.asin(Math.sqrt(x));
+  };
+  const statusTag = (k, owner) => k ? `<span class="tag st" style="--c:${STATUS_COLORS[k]}">${esc(statusLabel(k))}${owner ? ` · ${esc(owner)}` : ''}</span>` : '';
+  function toast(msg) {
+    const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.appendChild(t);
+    setTimeout(() => t.classList.add('out'), 2200); setTimeout(() => t.remove(), 2700);
+  }
 
-  async function api(path, opts) {
+  async function api(path, opts = {}) {
+    opts.headers = Object.assign({}, opts.headers || {}, me ? {'X-Banker': String(me.id)} : {});
+    if (opts.json !== undefined) { opts.body = JSON.stringify(opts.json); opts.headers['Content-Type'] = 'application/json'; delete opts.json; }
     const r = await fetch(path, opts);
     if (r.status === 401) { location.href = '/'; throw new Error('auth'); }
     if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.detail || e.error || r.statusText); }
@@ -39,7 +68,24 @@
     if (F.active) p.set('active', '1');
     if (F.naics) p.set('naics', F.naics);
     if (F.bbox) p.set('bbox', F.bbox);
-    p.set('sort', F.sort);
+    if (F.status.length) p.set('status', F.status.join(','));
+    if (F.owner) p.set('owner', F.owner);
+    if (here) p.set('near', `${here.lat.toFixed(5)},${here.lon.toFixed(5)}`);
+    if (here && F.radius) p.set('radius', F.radius);
+    p.set('sort', F.sort === 'distance' && !here ? 'rev_latest' : F.sort);
+    for (const [k, v] of Object.entries(extra)) p.set(k, v);
+    return p.toString();
+  };
+  // The list view's query: in "Mine" and custom-list views only search, sort and location apply,
+  // so a banker always sees their whole book or the whole list.
+  const listParams = (extra = {}) => {
+    if (mode.kind === 'all') return params(extra);
+    const p = new URLSearchParams();
+    if (F.q) p.set('q', F.q);
+    if (here) p.set('near', `${here.lat.toFixed(5)},${here.lon.toFixed(5)}`);
+    p.set('sort', F.sort === 'distance' && !here ? 'rev_latest' : F.sort);
+    if (mode.kind === 'mine') { p.set('owner', 'me'); p.set('status', mineStatus || 'uqp,prospect,client,former'); }
+    if (mode.kind === 'list') p.set('list', mode.id);
     for (const [k, v] of Object.entries(extra)) p.set(k, v);
     return p.toString();
   };
@@ -50,7 +96,23 @@
     el.onclick = (e) => { const b = e.target.closest('.chip'); if (b) b.classList.toggle('on'); };
   }
   const picked = (el) => [...el.querySelectorAll('.chip.on')].map((b) => b.dataset.v);
+  function ownerOptions(selected, {any = true} = {}) {
+    return (any ? `<option value="">Anyone</option><option value="me">${me ? `Me (${esc(me.name)})` : 'Me'}</option><option value="none">No owner</option>` : '') +
+      bankers.map((b) => `<option value="${b.id}">${esc(b.name)}</option>`).join('');
+  }
   function openFilters() {
+    chipRow($('#statusChips'), [...(meta?.statuses || []).map((x) => x.key), 'none'], F.status, (k) => k === 'none' ? 'Not designated' : statusLabel(k));
+    $('#ownerSel').innerHTML = ownerOptions(F.owner);
+    $('#ownerSel').value = F.owner;
+    const rc = $('#radiusChips');
+    rc.innerHTML = [0, ...RADII].map((r) => `<button type="button" class="chip ${F.radius === r ? 'on' : ''}" data-v="${r}">${r ? `${r} mi` : 'Any'}</button>`).join('');
+    rc.onclick = async (e) => {
+      const b = e.target.closest('.chip'); if (!b) return;
+      if (+b.dataset.v && !here && !(await locate())) return;
+      rc.querySelectorAll('.chip').forEach((x) => x.classList.toggle('on', x === b));
+      radiusHint();
+    };
+    radiusHint();
     chipRow($('#stateChips'), meta?.states || [], F.states);
     chipRow($('#bandChips'), BANDS, F.bands);
     chipRow($('#flagChips'), Object.keys(FLAGS), F.flags, (k) => FLAGS[k]);
@@ -58,17 +120,24 @@
     $('#naics').value = F.naics;
     $('#filters').hidden = false;
   }
+  function radiusHint() {
+    $('#radiusHint').textContent = here ? `From your location (updated ${new Date(here.at).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}).`
+      : 'Picking a distance asks your browser for your location.';
+  }
   function filterCount() {
     const n = F.states.length + F.flags.length + (F.active ? 1 : 0) + (F.naics ? 1 : 0) +
-      (F.bands.join() === TARGET_BANDS.join() ? 0 : 1);
+      (F.bands.join() === TARGET_BANDS.join() ? 0 : 1) + (F.status.length ? 1 : 0) + (F.owner ? 1 : 0) + (F.radius && here ? 1 : 0);
     $('#filterCount').textContent = n || '';
   }
   $('#filterBtn').onclick = openFilters;
   $('#closeFilters').onclick = () => { $('#filters').hidden = true; };
   $('#filters').onclick = (e) => { if (e.target.id === 'filters') $('#filters').hidden = true; };
-  $('#resetFilters').onclick = () => { Object.assign(F, {states: [], bands: [...TARGET_BANDS], flags: [], active: false, naics: ''}); openFilters(); };
+  $('#resetFilters').onclick = () => { Object.assign(F, {states: [], bands: [...TARGET_BANDS], flags: [], active: false, naics: '', status: [], owner: '', radius: 0}); openFilters(); };
   $('#applyFilters').onclick = () => {
     F.states = picked($('#stateChips')); F.bands = picked($('#bandChips')); F.flags = picked($('#flagChips'));
+    F.status = picked($('#statusChips')); F.owner = $('#ownerSel').value;
+    F.radius = +(picked($('#radiusChips'))[0] || 0);
+    if (F.owner === 'me' && !me) { $('#filters').hidden = true; return chooseBanker().then(() => refresh()); }
     F.active = $('#active').checked; F.naics = $('#naics').value.trim();
     $('#filters').hidden = true; refresh();
   };
@@ -76,12 +145,46 @@
   $('#q').value = F.q;
   $('#q').oninput = () => { clearTimeout(qTimer); qTimer = setTimeout(() => { F.q = $('#q').value.trim(); refresh(); }, 300); };
   $('#sort').value = F.sort;
-  $('#sort').onchange = () => { F.sort = $('#sort').value; refresh(); };
+  $('#sort').onchange = async () => {
+    F.sort = $('#sort').value;
+    if (F.sort === 'distance' && !here && !(await locate())) { F.sort = 'rev_latest'; $('#sort').value = F.sort; }
+    refresh();
+  };
 
   function refresh() {
     saveF(); filterCount();
-    if (location.hash.startsWith('#/map')) loadMap(); else loadList(true);
+    if (location.hash.startsWith('#/map')) loadMap(); else if (!$('#listView').hidden) loadList(true);
   }
+
+  /* ---------- where am I ---------- */
+  function locate({quiet = false} = {}) {
+    return new Promise((resolve) => {
+      if (!navigator.geolocation) { if (!quiet) toast('This browser can’t share its location.'); return resolve(false); }
+      $('#nearLabel').textContent = 'Locating…';
+      navigator.geolocation.getCurrentPosition((p) => {
+        here = {lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy, at: Date.now()};
+        store.set('gcp_here', here); nearLabel(); drawHere(); resolve(true);
+      }, (err) => {
+        nearLabel();
+        if (!quiet) toast(err.code === 1 ? 'Location is blocked. Allow it for this site in your browser settings.' : 'Couldn’t get your location. Try again.');
+        resolve(false);
+      }, {enableHighAccuracy: true, timeout: 15000, maximumAge: 60000});
+    });
+  }
+  function nearLabel() {
+    $('#nearLabel').textContent = here ? (F.sort === 'distance' ? 'Nearest first' : 'Near me') : 'Near me';
+    $('#nearBtn').classList.toggle('on', !!here && F.sort === 'distance');
+  }
+  // "Near me": get a fresh location, then sort nearest-first (list) or zoom to it (map).
+  $('#nearBtn').onclick = async () => {
+    if (!(await locate())) return;
+    if (location.hash.startsWith('#/map')) {
+      map.setView([here.lat, here.lon], F.radius ? zoomFor(F.radius) : 11);
+      return loadMap();
+    }
+    F.sort = 'distance'; $('#sort').value = 'distance'; nearLabel(); refresh();
+  };
+  const zoomFor = (r) => r <= 5 ? 12 : r <= 10 ? 11 : r <= 25 ? 10 : r <= 50 ? 9 : 8;
 
   /* ---------- list ---------- */
   function card(r) {
@@ -95,47 +198,127 @@
     const p = Math.max(r.prime_latest, 0), s = Math.max(r.sub_latest, 0), t = p + s;
     const tags = Object.keys(SHORT).filter((k) => r[k]).map((k) => `<span class="tag">${SHORT[k]}</span>`).join('');
     const inactive = r.last_fy && fy && r.last_fy < fy - 1 ? `<span class="tag">Last active FY${r.last_fy}</span>` : '';
-    return `<a class="card" href="#/company/${encodeURIComponent(r.id)}">
+    const away = r.miles != null ? `<span class="away">${miles(r.miles)} away</span> · ` : '';
+    const remove = mode.kind === 'list' ? `<button class="x" data-remove="${esc(r.id)}" title="Remove from this list" aria-label="Remove from this list">×</button>` : '';
+    return `<a class="card" href="#/company/${encodeURIComponent(r.id)}">${remove}
       <div><div class="name">${esc(title(r.name))}</div>
-        <div class="where">${esc(title(r.city))}${r.city ? ', ' : ''}${esc(r.state || '')}${r.n_locations > 1 ? ` · ${r.n_locations} locations` : ''}</div></div>
+        <div class="where">${away}${esc(title(r.city))}${r.city ? ', ' : ''}${esc(r.state || '')}${r.n_locations > 1 ? ` · ${r.n_locations} locations` : ''}</div></div>
       <div class="money"><div class="rev">${money(rev)}</div><div class="fy">FY${fy} federal $</div>${delta}</div>
       ${t > 0 ? `<div class="split" title="Prime ${money(p)} · Sub ${money(s)}"><i class="p" style="width:${(p / t) * 100}%"></i><i class="s" style="width:${(s / t) * 100}%"></i></div>` : ''}
-      <div class="meta"><span class="tag gold">${esc(r.size_band)}</span>${tags}${inactive}<span class="naics">${esc(title(r.top_naics))}</span></div>
+      <div class="meta">${statusTag(r.status, mode.kind === 'mine' ? '' : r.owner_name)}<span class="tag gold">${esc(r.size_band)}</span>${tags}${inactive}<span class="naics">${esc(title(r.top_naics))}</span></div>
     </a>`;
+  }
+
+  function pageHead() {
+    const h = $('#pageHead');
+    $('#filterBtn').hidden = mode.kind !== 'all';
+    if (mode.kind === 'mine') {
+      h.hidden = false;
+      const st = (meta?.statuses || []);
+      h.innerHTML = `<h1>${me ? `${esc(me.name)}’s companies` : 'My companies'}</h1>
+        <p class="sub">Companies where you’re the account owner.</p>
+        <div class="chips" id="mineChips">${[{key: '', label: 'All active'}, ...st].map((x) =>
+          `<button type="button" class="chip ${mineStatus === x.key ? 'on' : ''}" data-v="${x.key}">${esc(x.label)}</button>`).join('')}</div>`;
+      $('#mineChips').onclick = (e) => { const b = e.target.closest('.chip'); if (!b) return; mineStatus = b.dataset.v; pageHead(); loadList(true); };
+    } else if (mode.kind === 'list') {
+      h.hidden = false;
+      h.innerHTML = `<a class="back" href="#/lists">← All lists</a><h1>${esc(mode.name || 'List')}</h1>
+        <div class="head-actions"><button class="btn small" id="renameList">Rename</button>
+        <a class="btn small" id="exportList" href="/api/export.csv?${listParams()}">Download CSV</a>
+        <button class="btn small danger" id="deleteList">Delete list</button></div>`;
+      $('#renameList').onclick = async () => {
+        const name = await ask({title: 'Rename list', label: 'List name', value: mode.name, ok: 'Rename'});
+        if (!name) return;
+        try { const l = await api(`/api/lists/${mode.id}`, {method: 'PATCH', json: {name}}); mode.name = l.name; pageHead(); } catch (e) { toast(e.message); }
+      };
+      $('#deleteList').onclick = async () => {
+        if (!(await confirmDlg(`Delete “${mode.name}”? The companies stay in GovConPro; only the list goes away.`, 'Delete list'))) return;
+        await api(`/api/lists/${mode.id}`, {method: 'DELETE'}); location.hash = '#/lists';
+      };
+    } else h.hidden = true;
   }
 
   async function loadList(reset) {
     if (reset) { offset = 0; rows = []; }
-    const d = await api(`/api/companies?${params({limit: 50, offset})}`);
+    if (mode.kind === 'mine' && !me) {
+      $('#summary').innerHTML = '';
+      $('#results').innerHTML = `<div class="empty">Choose who you are to see the companies assigned to you.<br><br><button class="btn primary" id="pickMe">Choose banker</button></div>`;
+      $('#pickMe').onclick = () => chooseBanker().then(() => route());
+      $('#moreBtn').hidden = true; return;
+    }
+    const d = await api(`/api/companies?${listParams({limit: 50, offset})}`);
     total = d.total; rows = rows.concat(d.rows); offset = rows.length;
     const fy = meta?.latest_fy;
-    const area = F.bbox ? ' in the map area' : '';
-    $('#summary').innerHTML = `<b>${total.toLocaleString()}</b> companies${area}` +
-      (fy ? ` · FY${fy} prime contract $ to these companies: <b>${money(d.area_prime_latest)}</b> <span title="Subcontract dollars are already inside the primes' totals, so area totals count prime dollars only.">ⓘ</span>` : '') +
-      (F.bbox ? ` · <a href="#" id="clearArea">Clear map area</a>` : '');
+    const area = F.bbox && mode.kind === 'all' ? ' in the map area' : '';
+    const near = F.radius && here && mode.kind === 'all' ? ` within ${F.radius} mi of you` : '';
+    $('#summary').innerHTML = `<b>${total.toLocaleString()}</b> compan${total === 1 ? 'y' : 'ies'}${area}${near}` +
+      (fy && mode.kind === 'all' ? ` · FY${fy} prime contract $ to these companies: <b>${money(d.area_prime_latest)}</b> <span title="Subcontract dollars are already inside the primes' totals, so area totals count prime dollars only.">ⓘ</span>` : '') +
+      (area ? ` · <a href="#" id="clearArea">Clear map area</a>` : '') +
+      (mode.kind === 'all' && total ? ` · <a href="#" id="saveAsList">Save these as a list</a>` : '');
     const ca = $('#clearArea'); if (ca) ca.onclick = (e) => { e.preventDefault(); F.bbox = ''; loadList(true); };
-    $('#results').innerHTML = rows.length ? rows.map(card).join('') :
-      `<div class="empty">${meta && !meta.companies ? 'Data is still loading for the first time. Check back in a little while.' : 'No companies match these filters.'}</div>`;
+    const sl = $('#saveAsList'); if (sl) sl.onclick = (e) => { e.preventDefault(); saveResultsAsList(); };
+    const empty = mode.kind === 'mine' ? 'No companies are assigned to you yet. Open a company and set its relationship to assign it.'
+      : mode.kind === 'list' ? 'This list is empty. Open any company and use “Lists” to add it here.'
+      : meta && !meta.companies ? 'Data is still loading for the first time. Check back in a little while.' : 'No companies match these filters.';
+    $('#results').innerHTML = rows.length ? rows.map(card).join('') : `<div class="empty">${empty}</div>`;
     $('#moreBtn').hidden = rows.length >= total;
+  }
+  $('#results').onclick = async (e) => {
+    const x = e.target.closest('[data-remove]'); if (!x) return;
+    e.preventDefault(); e.stopPropagation();
+    await api(`/api/lists/${mode.id}/companies/${encodeURIComponent(x.dataset.remove)}`, {method: 'DELETE'});
+    x.closest('.card').remove(); total--; toast('Removed from list');
+  };
+  async function saveResultsAsList() {
+    const name = await ask({title: 'Save as a list', label: 'List name', ok: 'Save list',
+      hint: total > 5000 ? 'Lists hold up to 5,000 companies; the top 5,000 in the current sort are saved.' : `${total.toLocaleString()} companies will be added.`});
+    if (!name) return;
+    try {
+      const ids = await api(`/api/companies?${params({ids_only: 1})}`);
+      const l = await api('/api/lists', {method: 'POST', json: {name, company_ids: ids}});
+      toast(`Saved ${ids.length.toLocaleString()} companies to “${l.name}”`);
+    } catch (e) { toast(e.message); }
   }
   $('#moreBtn').onclick = () => loadList(false);
 
   /* ---------- map ---------- */
-  // CARTO basemap, switching to OpenStreetMap's own tiles if CARTO keeps failing.
+  // Basemap from the server's settings (OpenStreetMap by default). If a custom provider keeps failing,
+  // fall back to OpenStreetMap's own tiles.
+  const OSM = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+  const OSM_ATTR = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
   function baseLayer(m) {
-    const osmAttr = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
+    const t = meta?.tiles || {url: OSM, attribution: OSM_ATTR};
     let errors = 0;
-    const carto = L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
-      {maxZoom: 19, subdomains: 'abcd', attribution: osmAttr + ' &copy; <a href="https://carto.com/">CARTO</a>'}).addTo(m);
-    carto.on('tileerror', () => {
-      if (++errors === 4) { m.removeLayer(carto); L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom: 19, attribution: osmAttr}).addTo(m); }
+    const layer = L.tileLayer(t.url, {maxZoom: 19, attribution: t.attribution}).addTo(m);
+    if (t.url !== OSM) layer.on('tileerror', () => {
+      if (++errors === 4) { m.removeLayer(layer); L.tileLayer(OSM, {maxZoom: 19, attribution: OSM_ATTR}).addTo(m); }
     });
+  }
+  // Blue "you are here" dot, plus a ring for the distance filter.
+  function drawHere() {
+    if (!map) return;
+    if (hereLayer) map.removeLayer(hereLayer);
+    if (radiusLayer) { map.removeLayer(radiusLayer); radiusLayer = null; }
+    if (!here) return;
+    hereLayer = L.layerGroup([
+      L.circle([here.lat, here.lon], {radius: Math.min(here.acc || 0, 2000), stroke: false, fillColor: '#2a7de1', fillOpacity: 0.12, interactive: false}),
+      L.circleMarker([here.lat, here.lon], {radius: 8, color: '#fff', weight: 3, fillColor: '#2a7de1', fillOpacity: 1}).bindTooltip('You are here'),
+    ]).addTo(map);
+    if (F.radius) radiusLayer = L.circle([here.lat, here.lon], {radius: F.radius * 1609.34, color: '#2a7de1', weight: 1.5, dashArray: '6 6', fill: false, interactive: false}).addTo(map);
   }
   function ensureMap() {
     if (map) return;
     if (!window.L) { $('#map').innerHTML = '<p class="empty">The map library didn’t load. Check your connection and reload.</p>'; throw new Error('Leaflet missing'); }
     map = L.map('map', {zoomControl: true, preferCanvas: true}).setView([38.6, -77.3], 8);
     baseLayer(map);
+    const Locate = L.Control.extend({options: {position: 'topleft'}, onAdd() {
+      const b = L.DomUtil.create('button', 'locate-btn');
+      b.type = 'button'; b.title = 'Show where I am'; b.setAttribute('aria-label', 'Show where I am'); b.innerHTML = '<span></span>';
+      L.DomEvent.disableClickPropagation(b);
+      b.onclick = async () => { if (await locate()) { map.setView([here.lat, here.lon], F.radius ? zoomFor(F.radius) : 12); loadMap(); } };
+      return b;
+    }});
+    new Locate().addTo(map);
     cluster = L.markerClusterGroup({chunkedLoading: true, showCoverageOnHover: false, maxClusterRadius: 50});
     map.addLayer(cluster);
   }
@@ -151,13 +334,20 @@
     const pts = await api(`/api/map?${params({bbox: ''}).replace(/&?bbox=[^&]*/, '')}`);
     cluster.clearLayers();
     const fy = meta?.latest_fy;
-    const markers = pts.map(([id, name, lat, lon, rev, band]) => {
-      const m = L.marker([lat, lon], {icon: L.divIcon({className: '', html: `<div class="pin" style="background:${BAND_COLORS[band] || '#16335c'}"></div>`, iconSize: [14, 14]})});
-      m.bindPopup(`<b>${esc(title(name))}</b><br>FY${fy}: ${money(rev)} · ${esc(band)}<br><a href="#/company/${encodeURIComponent(id)}">Open company →</a>`);
+    const markers = pts.map(([id, name, lat, lon, rev, band, status]) => {
+      const ring = status ? `box-shadow:0 0 0 3px ${STATUS_COLORS[status]},0 1px 3px rgba(0,0,0,.4)` : '';
+      const m = L.marker([lat, lon], {icon: L.divIcon({className: '', html: `<div class="pin" style="background:${BAND_COLORS[band] || '#16335c'};${ring}"></div>`, iconSize: [14, 14]})});
+      m.bindPopup(() => {
+        const away = here ? `<div class="pop-away">${miles(distance(here.lat, here.lon, lat, lon))} from you · <a href="https://www.google.com/maps/dir/?api=1&origin=${here.lat},${here.lon}&destination=${lat},${lon}" target="_blank" rel="noopener">Directions</a></div>` : '';
+        return `<b>${esc(title(name))}</b><br>FY${fy}: ${money(rev)} · ${esc(band)}${status ? `<br>${statusTag(status)}` : ''}${away}<a href="#/company/${encodeURIComponent(id)}">Open company →</a>`;
+      });
       return m;
     });
     cluster.addLayers(markers);
-    $('#mapCount').textContent = `${pts.length.toLocaleString()} HQs`;
+    drawHere();
+    const within = here && F.radius ? ` within ${F.radius} mi` : '';
+    $('#mapCount').textContent = `${pts.length.toLocaleString()} HQs${within}`;
+    if (here && F.radius && !map._fitted) { map.setView([here.lat, here.lon], zoomFor(F.radius)); map._fitted = true; }
     if (pts.length && !map._fitted) {
       // Fit to the middle 96% of HQs so a few far-away addresses don't zoom the map out to the whole country.
       const q = (arr, f) => arr[Math.min(arr.length - 1, Math.max(0, Math.floor(f * (arr.length - 1))))];
@@ -220,6 +410,113 @@
       <p class="note">SAM.gov shares contact names and addresses publicly; emails and phone numbers are restricted. Checked ${esc((s.fetched_at || '').slice(0, 10))}.</p></div>`;
   }
 
+  /* ---------- relationship designation ---------- */
+  function relPanel(d) {
+    const r = d.relationship, el = $('#relPanel');
+    const when = (t) => t ? new Date(t).toLocaleDateString([], {month: 'short', day: 'numeric', year: 'numeric'}) : '';
+    const hist = (d.history || []).map((h) => `<li><b>${h.status ? esc(statusLabel(h.status)) : 'Designation cleared'}</b>${h.owner_name ? ` · ${esc(h.owner_name)}` : ''}
+      <span class="sub">${esc(when(h.changed_at))}${h.changed_by_name ? ` by ${esc(h.changed_by_name)}` : ''}</span>${h.note ? `<div class="hnote">${esc(h.note)}</div>` : ''}</li>`).join('');
+    el.innerHTML = `<h2>Relationship</h2>
+      ${r ? `<div class="rel-now">${statusTag(r.status)}${r.owner_name ? `<span class="owner">Account owner: <b>${esc(r.owner_name)}</b></span>` : '<span class="owner sub">No account owner</span>'}</div>
+        ${r.note ? `<p class="rel-note">${esc(r.note)}</p>` : ''}
+        <p class="note">Set ${esc(when(r.updated_at))}${r.updated_by_name ? ` by ${esc(r.updated_by_name)}` : ''}.</p>`
+        : '<p class="note" style="margin-top:0">Not designated yet.</p>'}
+      <button class="btn primary small" id="relEdit">${r ? 'Change' : 'Set relationship'}</button>
+      ${hist ? `<details class="hist"><summary>History (${d.history.length})</summary><ul>${hist}</ul></details>` : ''}`;
+    $('#relEdit').onclick = () => editRelationship(d);
+  }
+
+  async function editRelationship(d) {
+    if (!me && !(await chooseBanker())) return;
+    if (!bankers.length) await loadBankers();
+    const r = d.relationship || {}, st = meta?.statuses || [];
+    const dlg = $('#dlg');
+    dlg.innerHTML = `<form method="dialog" class="form" id="relForm" novalidate>
+      <h2>Relationship</h2>
+      <p class="sub">${esc(title(d.name))}</p>
+      <label class="lbl">Designation</label>
+      <div class="chips" id="relStatus">${st.map((x) => `<button type="button" class="chip st-chip ${r.status === x.key ? 'on' : ''}" data-v="${x.key}" style="--c:${STATUS_COLORS[x.key]}">${esc(x.label)}</button>`).join('')}</div>
+      <label class="lbl" for="relOwner">Account owner <span class="req" id="ownerReq" hidden>required for prospects</span></label>
+      <div class="row"><select id="relOwner" class="full"><option value="">No owner</option>${ownerOptions('', {any: false})}</select>
+        <button type="button" class="btn small" id="addBanker">+ Banker</button></div>
+      <label class="lbl" for="relNote">Note <span class="req" id="noteReq" hidden></span></label>
+      <textarea id="relNote" rows="3" placeholder="Optional"></textarea>
+      <p class="err" id="relErr"></p>
+      <div class="sheet-foot">${r.status ? '<button type="button" class="btn ghost" id="relClear">Clear designation</button>' : '<span></span>'}
+        <button type="button" class="btn ghost" id="relCancel">Cancel</button><button type="submit" class="btn primary" id="relSave">Save</button></div>
+    </form>`;
+    const sel = $('#relOwner'), note = $('#relNote'), err = $('#relErr');
+    sel.value = r.owner_id || '';
+    note.value = r.note || '';
+    let status = r.status || '';
+    const sync = () => {
+      const x = STATUS()[status] || {};
+      $('#ownerReq').hidden = !x.owner_required;
+      $('#noteReq').hidden = !x.note_required;
+      $('#noteReq').textContent = status === 'former' ? 'required: why did they leave?' : 'required: why is it archived?';
+      note.placeholder = x.note_required ? (status === 'former' ? 'Why did they leave?' : 'Why is this company being archived?') : 'Optional';
+      if (x.owner_required && !sel.value && me) sel.value = me.id;  // default a new prospect to the banker setting it
+      err.textContent = '';
+    };
+    $('#relStatus').onclick = (e) => {
+      const b = e.target.closest('.chip'); if (!b) return;
+      status = b.dataset.v;
+      $('#relStatus').querySelectorAll('.chip').forEach((c) => c.classList.toggle('on', c === b));
+      sync();
+    };
+    $('#addBanker').onclick = async () => {
+      const b = await newBanker(); if (!b) return dlg.showModal();
+      sel.insertAdjacentHTML('beforeend', `<option value="${b.id}">${esc(b.name)}</option>`); sel.value = b.id; dlg.showModal();
+    };
+    $('#relCancel').onclick = () => dlg.close();
+    const save = async (payload) => {
+      try {
+        const res = await api(`/api/companies/${encodeURIComponent(d.id)}/relationship`, {method: 'PUT', json: payload});
+        d.relationship = res.relationship; d.history = res.history; dlg.close(); relPanel(d);
+        toast(payload.status ? `Marked as ${statusLabel(payload.status)}` : 'Designation cleared');
+      } catch (e) { err.textContent = e.message; }
+    };
+    if ($('#relClear')) $('#relClear').onclick = () => save({status: null});
+    $('#relForm').onsubmit = (e) => {
+      e.preventDefault();
+      const x = STATUS()[status];
+      if (!x) { err.textContent = 'Pick a designation.'; return; }
+      if (x.owner_required && !sel.value) { err.textContent = 'A prospect must be assigned to an account owner.'; sel.focus(); return; }
+      if (x.note_required && !note.value.trim()) { err.textContent = status === 'former' ? 'Add a note saying why they left.' : 'Add a note saying why this company is being archived.'; note.focus(); return; }
+      save({status, owner_id: sel.value ? +sel.value : null, note: note.value.trim()});
+    };
+    sync();
+    dlg.showModal();
+  }
+
+  /* ---------- custom lists on the company page ---------- */
+  function listPanel(d) {
+    const el = $('#listPanel');
+    el.innerHTML = `<h2>Lists</h2>
+      ${d.lists.length ? `<div class="list-checks">${d.lists.map((l) => `<label class="check"><input type="checkbox" data-list="${l.id}" ${l.has ? 'checked' : ''}> ${esc(l.name)} <span class="sub">(${l.n})</span></label>`).join('')}</div>`
+        : '<p class="note" style="margin-top:0">No lists yet.</p>'}
+      <form class="row" id="newListForm"><input id="newListName" placeholder="New list name" autocomplete="off"><button class="btn small">Add to new list</button></form>`;
+    el.onchange = async (e) => {
+      const cb = e.target.closest('[data-list]'); if (!cb) return;
+      const lid = cb.dataset.list, l = d.lists.find((x) => String(x.id) === lid);
+      try {
+        if (cb.checked) await api(`/api/lists/${lid}/companies`, {method: 'POST', json: {company_ids: [d.id]}});
+        else await api(`/api/lists/${lid}/companies/${encodeURIComponent(d.id)}`, {method: 'DELETE'});
+        l.has = cb.checked; l.n += cb.checked ? 1 : -1; listPanel(d);
+        toast(cb.checked ? `Added to “${l.name}”` : `Removed from “${l.name}”`);
+      } catch (err) { cb.checked = !cb.checked; toast(err.message); }
+    };
+    $('#newListForm').onsubmit = async (e) => {
+      e.preventDefault();
+      const name = $('#newListName').value.trim(); if (!name) return;
+      try {
+        const l = await api('/api/lists', {method: 'POST', json: {name, company_ids: [d.id]}});
+        d.lists.push({...l, n: 1, has: true}); d.lists.sort((a, b) => a.name.localeCompare(b.name)); listPanel(d);
+        toast(`Added to new list “${l.name}”`);
+      } catch (err) { toast(err.message); }
+    };
+  }
+
   async function showCompany(id) {
     const v = $('#detailView');
     v.innerHTML = '<p class="empty">Loading…</p>';
@@ -238,7 +535,14 @@
         <h1>${esc(title(d.name))}</h1>
         <div class="addr">${esc(addr)}${d.hq_inferred ? ' <span class="tag" title="The parent company has no contracts in the loaded states, so this is its largest location here.">HQ inferred</span>' : ''}
           · <a href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(addr)}" target="_blank" rel="noopener">Map</a></div>
+        ${here && d.lat != null ? `<div class="away-line"><b>${miles(distance(here.lat, here.lon, d.lat, d.lon))}</b> from you (straight line) ·
+          <a href="https://www.google.com/maps/dir/?api=1&origin=${here.lat},${here.lon}&destination=${encodeURIComponent(addr)}" target="_blank" rel="noopener">Directions</a></div>`
+          : d.lat != null ? `<div class="away-line"><a href="#" id="howFar">How far is this from me?</a></div>` : ''}
         <div class="tags"><span class="tag gold">${esc(d.size_band)}</span>${tags}</div>
+      </div>
+      <div class="cols rel">
+        <div class="panel" id="relPanel"></div>
+        <div class="panel" id="listPanel"></div>
       </div>
       <div class="stats">
         <div class="stat"><div class="k">FY${fy} federal $</div><div class="v">${money(d.rev_latest)}</div></div>
@@ -262,6 +566,8 @@
         ${d.officers.length ? `<div class="panel"><h2>Executives reported to USAspending</h2><table class="rows">${d.officers.map((o) => `<tr><td>${esc(o.name)}</td><td class="n sub">as of ${esc((o.last_date || '').slice(0, 7))}</td></tr>`).join('')}</table><p class="note">Highly compensated officers that the company reported with its contracts.</p></div>` : ''}
       </div>
       <p class="note" style="margin-top:16px">Parent UEI ${esc(d.id)} · <a href="https://sam.gov/entity/${encodeURIComponent(d.hq_uei)}/coreData" target="_blank" rel="noopener">SAM.gov entity</a></p>`;
+    relPanel(d); listPanel(d);
+    const hf = $('#howFar'); if (hf) hf.onclick = async (e) => { e.preventDefault(); if (await locate()) showCompany(id); };
     const sb = $('#samBtn');
     if (sb) sb.onclick = async () => {
       sb.disabled = true; sb.textContent = 'Looking up…';
@@ -276,6 +582,100 @@
       if (pts.length > 1) mm.fitBounds(L.latLngBounds(pts.map((l) => [l.lat, l.lon])), {padding: [20, 20], maxZoom: 12}); else mm.setView([pts[0].lat, pts[0].lon], 12);
     } else $('#miniMap').remove();
     window.scrollTo(0, 0);
+  }
+
+  /* ---------- custom lists page ---------- */
+  async function showLists() {
+    const v = $('#listsView');
+    v.innerHTML = '<p class="empty">Loading…</p>';
+    const ls = await api('/api/lists');
+    v.innerHTML = `<div class="page-head"><h1>Lists</h1><p class="sub">Your team’s custom lists of companies. Add companies from any company page, or use “Save these as a list” on search results.</p>
+      <form class="row" id="createList"><input id="createListName" placeholder="New list name" autocomplete="off"><button class="btn primary">Create list</button></form></div>
+      <div class="results">${ls.length ? ls.map((l) => `<a class="card list-card" href="#/lists/${l.id}">
+        <div><div class="name">${esc(l.name)}</div><div class="where">${l.created_by_name ? `Made by ${esc(l.created_by_name)} · ` : ''}${new Date(l.created_at).toLocaleDateString()}</div></div>
+        <div class="money"><div class="rev">${l.n.toLocaleString()}</div><div class="fy">compan${l.n === 1 ? 'y' : 'ies'}</div></div></a>`).join('')
+        : '<div class="empty">No lists yet. Create one above.</div>'}</div>`;
+    $('#createList').onsubmit = async (e) => {
+      e.preventDefault();
+      const name = $('#createListName').value.trim(); if (!name) return;
+      try { const l = await api('/api/lists', {method: 'POST', json: {name}}); location.hash = `#/lists/${l.id}`; } catch (err) { toast(err.message); }
+    };
+  }
+
+  /* ---------- who is using the app ---------- */
+  async function loadBankers() { try { bankers = await api('/api/bankers'); } catch { bankers = []; } }
+  function meButton() {
+    const b = $('#meBtn');
+    b.textContent = me ? me.name.split(/\s+/).map((x) => x[0]).join('').slice(0, 2).toUpperCase() : '?';
+    b.title = me ? `Using GovConPro as ${me.name}` : 'Choose who you are';
+  }
+  function setMe(b) {
+    me = b ? {id: b.id, name: b.name} : null;
+    store.set('gcp_banker', me); meButton();
+  }
+  function newBanker() {
+    return ask({title: 'Add a banker', label: 'Name', ok: 'Add banker'}).then(async (name) => {
+      if (!name) return null;
+      try { const b = await api('/api/bankers', {method: 'POST', json: {name}}); await loadBankers(); return b; }
+      catch (e) { toast(e.message); return null; }
+    });
+  }
+  // Resolves with the chosen banker, or null if the dialog was closed.
+  function chooseBanker() {
+    return new Promise(async (resolve) => {
+      await loadBankers();
+      const dlg = $('#dlg');
+      dlg.innerHTML = `<form method="dialog" class="form" id="meForm"><h2>Who’s using GovConPro?</h2>
+        <p class="sub">Pick your name. It’s saved on this device, used as the default account owner, and shown on the changes you make.</p>
+        <div class="pick">${bankers.map((b) => `<button type="button" class="pick-row ${me && me.id === b.id ? 'on' : ''}" data-id="${b.id}">${esc(b.name)}</button>`).join('') || '<p class="note">No bankers yet. Add yourself below.</p>'}</div>
+        <div class="row"><input id="meNew" placeholder="Add a banker: full name" autocomplete="off"><button type="button" class="btn small" id="meAdd">Add</button></div>
+        <p class="err" id="meErr"></p>
+        <div class="sheet-foot">${me ? '<button type="button" class="btn ghost" id="meOut">Not me</button>' : '<span></span>'}<button type="button" class="btn ghost" id="meClose">Close</button></div></form>`;
+      let done = false;
+      const finish = (b) => { if (done) return; done = true; dlg.close(); resolve(b); };
+      dlg.onclose = () => finish(me);
+      $('#meForm').onclick = (e) => {
+        const row = e.target.closest('.pick-row'); if (!row) return;
+        const b = bankers.find((x) => String(x.id) === row.dataset.id); setMe(b); finish(b);
+      };
+      $('#meAdd').onclick = async () => {
+        const name = $('#meNew').value.trim(); if (!name) return;
+        try { const b = await api('/api/bankers', {method: 'POST', json: {name}}); await loadBankers(); setMe(b); finish(b); }
+        catch (e) { $('#meErr').textContent = e.message; }
+      };
+      $('#meNew').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#meAdd').click(); } };
+      if ($('#meOut')) $('#meOut').onclick = () => { setMe(null); finish(null); };
+      $('#meClose').onclick = () => finish(me);
+      dlg.showModal();
+    });
+  }
+  $('#meBtn').onclick = () => chooseBanker().then(() => route());
+
+  // Small text prompt and confirm dialogs (browser prompt()/confirm() block the page).
+  function ask({title: t, label, value = '', ok = 'OK', hint = ''}) {
+    return new Promise((resolve) => {
+      const dlg = $('#dlg');
+      dlg.innerHTML = `<form method="dialog" class="form" id="askForm"><h2>${esc(t)}</h2><label class="lbl" for="askIn">${esc(label)}</label>
+        <input id="askIn" class="full" autocomplete="off" value="${esc(value)}">${hint ? `<p class="note">${esc(hint)}</p>` : ''}
+        <div class="sheet-foot"><button type="button" class="btn ghost" id="askNo">Cancel</button><button class="btn primary">${esc(ok)}</button></div></form>`;
+      let done = false;
+      const finish = (v) => { if (done) return; done = true; dlg.close(); resolve(v); };
+      dlg.onclose = () => finish(null);
+      $('#askForm').onsubmit = (e) => { e.preventDefault(); finish($('#askIn').value.trim() || null); };
+      $('#askNo').onclick = () => finish(null);
+      dlg.showModal(); $('#askIn').focus();
+    });
+  }
+  function confirmDlg(msg, ok) {
+    return new Promise((resolve) => {
+      const dlg = $('#dlg');
+      dlg.innerHTML = `<form method="dialog" class="form"><p>${esc(msg)}</p><div class="sheet-foot"><button type="button" class="btn ghost" id="cNo">Cancel</button><button type="button" class="btn danger" id="cYes">${esc(ok)}</button></div></form>`;
+      let done = false;
+      const finish = (v) => { if (done) return; done = true; dlg.close(); resolve(v); };
+      dlg.onclose = () => finish(false);
+      $('#cNo').onclick = () => finish(false); $('#cYes').onclick = () => finish(true);
+      dlg.showModal();
+    });
   }
 
   /* ---------- info + status ---------- */
@@ -309,17 +709,30 @@
   /* ---------- routing ---------- */
   async function route() {
     const h = location.hash || '#/list';
-    const [, view, arg] = h.split('/');
-    document.querySelectorAll('.views a').forEach((a) => a.classList.toggle('on', a.dataset.view === (view === 'company' ? '' : view || 'list')));
-    $('#listView').hidden = view !== 'list' && view !== undefined && view !== '';
+    let [, view, arg] = h.split('/');
+    view = view || 'list';
+    const listLike = ['list', 'mine'].includes(view) || (view === 'lists' && arg);
+    document.querySelectorAll('.views a').forEach((a) => a.classList.toggle('on', a.dataset.view === view));
+    $('#listView').hidden = !listLike;
     $('#mapView').hidden = view !== 'map';
+    $('#listsView').hidden = !(view === 'lists' && !arg);
     $('#detailView').hidden = view !== 'company';
-    $('#toolbar').hidden = view === 'company';
-    if (view === 'company') { $('#listView').hidden = true; return showCompany(decodeURIComponent(arg || '')); }
-    lastListHash = view === 'map' ? '#/map' : '#/list';
-    if (view === 'map') return loadMap();
+    $('#toolbar').hidden = view === 'company' || (view === 'lists' && !arg);
+    $('#nearBtn').hidden = false;
+    if (view === 'company') return showCompany(decodeURIComponent(arg || ''));
+    if (view === 'lists' && !arg) return showLists();
+    lastListHash = h;
+    if (view === 'map') { mode = {kind: 'all'}; $('#filterBtn').hidden = false; return loadMap(); }
+    if (view === 'mine') mode = {kind: 'mine'};
+    else if (view === 'lists') {
+      mode = {kind: 'list', id: +arg, name: ''};
+      try { mode.name = (await api('/api/lists')).find((l) => l.id === +arg)?.name || 'List'; } catch {}
+    } else mode = {kind: 'all'};
+    pageHead();
     return loadList(true);
   }
   window.addEventListener('hashchange', route);
-  (async () => { await loadMeta(); filterCount(); route(); })();
+  (async () => { meButton(); nearLabel(); await Promise.all([loadMeta(), loadBankers()]);
+    if (me && !bankers.some((b) => b.id === me.id)) setMe(null);  // banker was removed
+    filterCount(); route(); })();
 })();
