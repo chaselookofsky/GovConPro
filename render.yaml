@@ -1,0 +1,28 @@
+# Render Blueprint: New → Blueprint → pick this repo.
+services:
+  - type: web
+    name: govconpro
+    runtime: python
+    plan: starter            # $7/month; needed for the persistent disk and so it doesn't sleep
+    region: virginia
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.server:app --host 0.0.0.0 --port $PORT --workers 1
+    healthCheckPath: /api/health
+    autoDeploy: true
+    disk:
+      name: govcon-data
+      mountPath: /var/data
+      sizeGB: 5              # $0.25/GB/month; holds the database and downloads in progress
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.7
+      - key: GOVCON_DATA_DIR
+        value: /var/data
+      - key: GOVCON_STATES
+        value: DC,MD,VA      # add more later, e.g. DC,MD,VA,PA,DE,NJ,...
+      - key: APP_ACCESS_CODE
+        sync: false          # you type this in Render: the password to open the app
+      - key: SAM_API_KEY
+        sync: false          # your SAM.gov Public API Key
+      - key: SAM_DAILY_LIMIT
+        value: "10"          # 10/day for a basic SAM.gov account; 1000 if your account has a SAM.gov role
