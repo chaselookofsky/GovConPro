@@ -118,6 +118,7 @@ SORTS = {"rev_latest": "rev_latest", "rev_prior": "rev_prior", "rev_peak": "rev_
 FLAG_COLS = {"small", "woman", "veteran", "sdvosb", "c8a", "hubzone", "minority"}
 BANDS = ["Under $1M", "$1-10M", "$10-50M", "$50-250M", "$250M-2B", "$2B+"]
 FROM = "companies LEFT JOIN relationships r ON r.company_id = companies.id"
+STATUS_SQL = f"COALESCE(r.status, '{crm.DEFAULT_STATUS}')"  # undesignated companies are UQP
 MILES_PER_DEG = 69.05
 
 
@@ -170,17 +171,20 @@ def _where(q: dict, me=None):
         s, wl, n, e = (float(x) for x in q["bbox"].split(","))
         w.append("lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?")
         args += [s, n, wl, e]
-    # Relationship designation: any of the chosen statuses; "none" means not designated yet.
-    statuses = [s for s in (q.get("status") or "").split(",") if s in crm.STATUSES or s == "none"]
+    # HQ city (one or more, comma-separated) and ZIP code (one or more, each may be a prefix like 221).
+    cities = [c.strip() for c in (q.get("city") or "").split(",") if c.strip()]
+    if cities:
+        w.append("(" + " OR ".join("city LIKE ?" for _ in cities) + ")")
+        args += cities
+    zips = [z.strip() for z in (q.get("zip") or "").split(",") if z.strip().isdigit()]
+    if zips:
+        w.append("(" + " OR ".join("zip LIKE ?" for _ in zips) + ")")
+        args += [z + "%" for z in zips]
+    # Relationship designation. A company nobody has designated counts as UQP.
+    statuses = [s for s in (q.get("status") or "").split(",") if s in crm.STATUSES]
     if statuses:
-        parts = []
-        real = [s for s in statuses if s != "none"]
-        if real:
-            parts.append(f"r.status IN ({','.join('?' * len(real))})")
-            args += real
-        if "none" in statuses:
-            parts.append("r.status IS NULL")
-        w.append("(" + " OR ".join(parts) + ")")
+        w.append(f"{STATUS_SQL} IN ({','.join('?' * len(statuses))})")
+        args += statuses
     owner = q.get("owner")
     if owner == "me":
         w.append("r.owner_id = ?")
@@ -195,7 +199,7 @@ def _where(q: dict, me=None):
         args.append(int(q["list"]))
     # Archived companies drop out of everyday views; ask for them by status, or open a list that has them.
     if not statuses and not q.get("list"):
-        w.append("(r.status IS NULL OR r.status <> 'archive')")
+        w.append(f"{STATUS_SQL} <> 'archive'")
     near = _near(q)
     if near and q.get("radius"):
         miles = float(q["radius"])
@@ -228,7 +232,7 @@ def _miles(q: dict, lat, lon):
 
 LIST_COLS = ("companies.id, name, city, state, zip, lat, lon, rev_latest, prime_latest, sub_latest, rev_prior, rev_peak, "
              "total_prime, total_sub, first_fy, last_fy, n_locations, size_band, top_naics, top_agency, hq_inferred, "
-             "small, woman, veteran, sdvosb, c8a, hubzone, minority, r.status, r.owner_id, "
+             "small, woman, veteran, sdvosb, c8a, hubzone, minority, " + STATUS_SQL + " status, r.owner_id, "
              "(SELECT name FROM bankers b WHERE b.id = r.owner_id) owner_name")
 
 
@@ -258,7 +262,7 @@ def map_points(request: Request):
     q = dict(request.query_params)
     where, args = _where(q, _me(request))
     where = (where + " AND " if where else "WHERE ") + "lat IS NOT NULL"
-    rows = con().execute(f"SELECT companies.id, name, lat, lon, rev_latest, size_band, r.status FROM {FROM} {where} "
+    rows = con().execute(f"SELECT companies.id, name, lat, lon, rev_latest, size_band, {STATUS_SQL} status FROM {FROM} {where} "
                          f"ORDER BY rev_latest DESC LIMIT 20000", args).fetchall()
     return [[r["id"], r["name"], r["lat"], r["lon"], r["rev_latest"], r["size_band"], r["status"]] for r in rows]
 
@@ -310,7 +314,7 @@ def export(request: Request):
     order, oargs = _order(q)
     c = con()
     fy = int(db.get_meta(c, "latest_fy", config.current_fy() - 1))
-    rows = c.execute(f"""SELECT companies.*, r.status, r.note rel_note, r.updated_at rel_updated,
+    rows = c.execute(f"""SELECT companies.*, {STATUS_SQL} status, r.note rel_note, r.updated_at rel_updated,
                                 (SELECT name FROM bankers b WHERE b.id = r.owner_id) owner_name, s.data sam
                          FROM {FROM} LEFT JOIN sam_entities s ON s.uei = companies.hq_uei
                          {where} ORDER BY {order} LIMIT 20000""", args + oargs)
@@ -412,6 +416,26 @@ async def list_add(lid: int, req: Request):
     ids = [str(x) for x in (b.get("company_ids") or [])][:5000]
     _rule(crm.add_to_list, con(), lid, ids, added_by=me["id"] if me else None)
     return {"ok": True, "added": len(ids)}
+
+
+@app.post("/api/lists/{lid}/bulk")
+async def list_bulk(lid: int, req: Request):
+    """Add every company matching a set of criteria (the same ones the search filters use) to a list."""
+    b = await req.json()
+    q = {k: str(v) for k, v in (b.get("criteria") or {}).items() if v not in (None, "", [])}
+    if not q:
+        raise HTTPException(400, "Pick at least one criterion.")
+    me = _me(req)
+    c = con()
+    _rule(crm.get_list, c, lid)
+    where, args = _where(q, me)
+    before = c.execute("SELECT COUNT(*) FROM list_items WHERE list_id=?", (lid,)).fetchone()[0]
+    c.execute(f"""INSERT OR IGNORE INTO list_items (list_id, company_id, added_at, added_by)
+                  SELECT ?, companies.id, ?, ? FROM {FROM} {where}""",
+              [lid, crm._now(), me["id"] if me else None] + args)
+    c.commit()
+    after = c.execute("SELECT COUNT(*) FROM list_items WHERE list_id=?", (lid,)).fetchone()[0]
+    return {"added": after - before, "total": after}
 
 
 @app.delete("/api/lists/{lid}/companies/{cid}")

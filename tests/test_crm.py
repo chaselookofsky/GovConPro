@@ -116,3 +116,33 @@ def test_crm_survives_rebuild(env):
     c.commit()
     assert crm.relationship(c, "A1")["status"] == "prospect"
     assert crm.lists(c, company_id="A1")[0]["has"] is True
+
+
+def test_default_uqp_and_bulk_add_by_criteria(env):
+    crm, server, c = env
+    from fastapi.testclient import TestClient
+    t = TestClient(server.app)
+    c.execute("UPDATE companies SET city='RESTON', zip='20190' WHERE id='A1'")
+    c.execute("UPDATE companies SET city='ROCKVILLE', state='MD', zip='20850' WHERE id='B2'")
+    c.execute("UPDATE companies SET city='RICHMOND', zip='23219' WHERE id='C3'")
+    c.commit()
+    ann = t.post("/api/bankers", json={"name": "Ann"}).json()
+    # Nobody designated anything yet: all three count as UQP.
+    assert t.get("/api/companies?status=uqp").json()["total"] == 3
+    assert {r["status"] for r in t.get("/api/companies").json()["rows"]} == {"uqp"}
+    t.put("/api/companies/B2/relationship", json={"status": "client", "owner_id": ann["id"]})
+    assert t.get("/api/companies?status=uqp").json()["total"] == 2
+
+    # Criteria filters: city (case-insensitive, several), ZIP prefix, revenue range.
+    assert t.get("/api/companies?city=reston,richmond").json()["total"] == 2
+    assert [r["id"] for r in t.get("/api/companies?zip=201").json()["rows"]] == ["A1"]
+    assert {r["id"] for r in t.get("/api/companies?min=4000000").json()["rows"]} == {"A1", "B2"}
+    assert [r["id"] for r in t.get("/api/companies?min=4000000&max=6000000").json()["rows"]] == ["A1"]
+
+    lst = t.post("/api/lists", json={"name": "VA UQPs"}).json()
+    r = t.post(f"/api/lists/{lst['id']}/bulk", json={"criteria": {"status": "uqp", "states": "VA", "min": 1000000}}).json()
+    assert r == {"added": 2, "total": 2}  # A1 and C3; B2 is a client in MD
+    again = t.post(f"/api/lists/{lst['id']}/bulk", json={"criteria": {"status": "uqp,client", "states": "VA,MD"}}).json()
+    assert again == {"added": 1, "total": 3}  # only B2 is new; duplicates skipped
+    assert t.post(f"/api/lists/{lst['id']}/bulk", json={"criteria": {}}).status_code == 400
+    assert t.post("/api/lists/999/bulk", json={"criteria": {"status": "uqp"}}).status_code == 400

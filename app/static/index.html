@@ -55,7 +55,7 @@
     <div class="sheet-head"><h3>Filters</h3><button class="btn ghost" id="closeFilters">Done</button></div>
     <h4>Relationship</h4>
     <div class="chips" id="statusChips"></div>
-    <p class="hint">Archived companies are hidden unless you pick Archive here.</p>
+    <p class="hint">Every company is UQP until someone designates it otherwise. Archived companies are hidden unless you pick Archive here.</p>
     <h4>Account owner</h4>
     <select id="ownerSel" class="full"></select>
     <h4>Distance from me</h4>
@@ -63,6 +63,13 @@
     <p class="hint" id="radiusHint"></p>
     <h4>HQ state</h4>
     <div class="chips" id="stateChips"></div>
+    <h4>HQ city</h4>
+    <input id="cityIn" type="text" placeholder="e.g. Reston, Herndon" autocomplete="off">
+    <h4>HQ ZIP code</h4>
+    <input id="zipIn" type="text" inputmode="numeric" placeholder="e.g. 20190, 20191 (or 201 for all 201xx)" autocomplete="off">
+    <h4>Latest FY federal $</h4>
+    <div class="range"><input id="minIn" type="text" inputmode="decimal" placeholder="At least, e.g. 5M" autocomplete="off">
+      <span>to</span><input id="maxIn" type="text" inputmode="decimal" placeholder="At most, e.g. 250M" autocomplete="off"></div>
     <h4>Size (best of last 3 fiscal years)</h4>
     <div class="chips" id="bandChips"></div>
     <h4>Certifications</h4>
