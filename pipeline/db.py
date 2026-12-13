@@ -50,6 +50,22 @@ CREATE TABLE IF NOT EXISTS sam_entities (uei TEXT PRIMARY KEY, fetched_at TEXT, 
 CREATE TABLE IF NOT EXISTS sam_usage (day TEXT PRIMARY KEY, requests INTEGER);
 
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+
+-- Bankers' own work. Keyed by company id (the parent UEI), so it survives every data rebuild;
+-- the pipeline never writes to these tables.
+CREATE TABLE IF NOT EXISTS bankers (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, email TEXT,
+    active INTEGER NOT NULL DEFAULT 1, created_at TEXT);
+CREATE TABLE IF NOT EXISTS relationships (company_id TEXT PRIMARY KEY, status TEXT NOT NULL, owner_id INTEGER,
+    note TEXT, updated_at TEXT, updated_by INTEGER);
+CREATE INDEX IF NOT EXISTS ix_relationships_owner ON relationships(owner_id);
+CREATE TABLE IF NOT EXISTS relationship_history (id INTEGER PRIMARY KEY AUTOINCREMENT, company_id TEXT,
+    status TEXT, owner_id INTEGER, note TEXT, changed_at TEXT, changed_by INTEGER);
+CREATE INDEX IF NOT EXISTS ix_relationship_history ON relationship_history(company_id);
+CREATE TABLE IF NOT EXISTS lists (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, created_by INTEGER,
+    created_at TEXT);
+CREATE TABLE IF NOT EXISTS list_items (list_id INTEGER, company_id TEXT, added_at TEXT, added_by INTEGER,
+    PRIMARY KEY (list_id, company_id));
+CREATE INDEX IF NOT EXISTS ix_list_items_company ON list_items(company_id);
 """
 
 
