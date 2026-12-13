@@ -13,6 +13,7 @@ STATUSES = {
     "former": "Former Client",
     "archive": "Archive",
 }
+DEFAULT_STATUS = "uqp"  # every company is UQP until someone designates it otherwise
 NOTE_REQUIRED = {
     "former": "Add a note saying why they left.",
     "archive": "Add a note saying why this company is being archived.",
@@ -81,6 +82,7 @@ def update_banker(con, banker_id, name=None, email=None, active=None):
 
 # ---------- relationship designation ----------
 def relationship(con, company_id):
+    """The company's designation, or None when it is still the default (UQP, no owner)."""
     r = con.execute("""SELECT r.status, r.owner_id, r.note, r.updated_at, b.name owner_name, u.name updated_by_name
                        FROM relationships r LEFT JOIN bankers b ON b.id = r.owner_id
                        LEFT JOIN bankers u ON u.id = r.updated_by WHERE r.company_id=?""", (company_id,)).fetchone()

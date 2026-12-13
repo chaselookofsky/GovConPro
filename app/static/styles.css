@@ -208,6 +208,12 @@ select.full, input.full, .form textarea { width: 100%; }
   background: var(--navy); color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 14px; box-shadow: 0 6px 20px rgba(0,0,0,.25);
   transition: opacity .4s; max-width: calc(100% - 32px); }
 .toast.out { opacity: 0; }
+.range { display: flex; align-items: center; gap: 8px; }
+.range input { flex: 1; min-width: 0; width: 100%; height: 40px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; font-size: 15px; background: #fff; }
+.range span { color: var(--muted); font-size: 13px; }
+.match { margin-top: 16px; padding: 10px 12px; border-radius: 10px; background: #f1f5fb; font-size: 15px; }
+.match b { font-size: 17px; }
+dialog { max-height: calc(100vh - 32px); overflow: auto; }
 
 @media (min-width: 760px) {
   .card { grid-template-columns: 1fr 180px; }

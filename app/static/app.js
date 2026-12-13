@@ -16,7 +16,8 @@
 
   const saved = store.get('gcp_filters');
   const F = Object.assign({q: '', states: [], bands: [...TARGET_BANDS], flags: [], active: false, naics: '', sort: 'rev_latest', bbox: '',
-    status: [], owner: '', radius: 0}, saved || {});
+    status: [], owner: '', radius: 0, city: '', zip: '', min: '', max: ''}, saved || {});
+  F.status = (F.status || []).filter((x) => x !== 'none');  // "Not designated" is now just UQP
   F.bbox = '';
   let meta = null, rows = [], total = 0, offset = 0, map = null, cluster = null, lastListHash = '#/list';
   // What the list view is showing: every company, the banker's own book, or one custom list.
@@ -39,6 +40,11 @@
   const title = (s) => String(s || '').toLowerCase().replace(/\b([a-z])/g, (m) => m.toUpperCase())
     .replace(/\b(Llc|Inc|Lp|Llp|Pllc|Usa|Us|Jv|Ii|Iii|Iv|Dba|Pc|Ltd|Co)\b/g, (m) => m.toUpperCase().replace('LTD', 'Ltd').replace('CO', 'Co'));
   const saveF = () => store.set('gcp_filters', {...F, bbox: ''});
+  // "5M", "1.5b", "250k", "$5,000,000" → number; '' or junk → null.
+  function parseMoney(v) {
+    const m = String(v ?? '').trim().toLowerCase().replace(/[$,\s]/g, '').match(/^(\d+(?:\.\d+)?)([kmb])?$/);
+    return m ? Math.round(parseFloat(m[1]) * ({k: 1e3, m: 1e6, b: 1e9}[m[2]] || 1)) : null;
+  }
   const miles = (m) => m == null ? '' : m < 10 ? `${m.toFixed(1)} mi` : `${Math.round(m)} mi`;
   // Straight-line miles between two points (haversine).
   const distance = (a, b, c, d) => {
@@ -67,6 +73,10 @@
     if (F.flags.length) p.set('flags', F.flags.join(','));
     if (F.active) p.set('active', '1');
     if (F.naics) p.set('naics', F.naics);
+    if (F.city) p.set('city', F.city);
+    if (F.zip) p.set('zip', F.zip);
+    if (parseMoney(F.min) != null) p.set('min', parseMoney(F.min));
+    if (parseMoney(F.max) != null) p.set('max', parseMoney(F.max));
     if (F.bbox) p.set('bbox', F.bbox);
     if (F.status.length) p.set('status', F.status.join(','));
     if (F.owner) p.set('owner', F.owner);
@@ -101,7 +111,8 @@
       bankers.map((b) => `<option value="${b.id}">${esc(b.name)}</option>`).join('');
   }
   function openFilters() {
-    chipRow($('#statusChips'), [...(meta?.statuses || []).map((x) => x.key), 'none'], F.status, (k) => k === 'none' ? 'Not designated' : statusLabel(k));
+    chipRow($('#statusChips'), (meta?.statuses || []).map((x) => x.key), F.status, statusLabel);
+    $('#cityIn').value = F.city; $('#zipIn').value = F.zip; $('#minIn').value = F.min; $('#maxIn').value = F.max;
     $('#ownerSel').innerHTML = ownerOptions(F.owner);
     $('#ownerSel').value = F.owner;
     const rc = $('#radiusChips');
@@ -126,19 +137,21 @@
   }
   function filterCount() {
     const n = F.states.length + F.flags.length + (F.active ? 1 : 0) + (F.naics ? 1 : 0) +
-      (F.bands.join() === TARGET_BANDS.join() ? 0 : 1) + (F.status.length ? 1 : 0) + (F.owner ? 1 : 0) + (F.radius && here ? 1 : 0);
+      (F.bands.join() === TARGET_BANDS.join() ? 0 : 1) + (F.status.length ? 1 : 0) + (F.city ? 1 : 0) + (F.zip ? 1 : 0) +
+      (parseMoney(F.min) != null || parseMoney(F.max) != null ? 1 : 0) + (F.owner ? 1 : 0) + (F.radius && here ? 1 : 0);
     $('#filterCount').textContent = n || '';
   }
   $('#filterBtn').onclick = openFilters;
   $('#closeFilters').onclick = () => { $('#filters').hidden = true; };
   $('#filters').onclick = (e) => { if (e.target.id === 'filters') $('#filters').hidden = true; };
-  $('#resetFilters').onclick = () => { Object.assign(F, {states: [], bands: [...TARGET_BANDS], flags: [], active: false, naics: '', status: [], owner: '', radius: 0}); openFilters(); };
+  $('#resetFilters').onclick = () => { Object.assign(F, {states: [], bands: [...TARGET_BANDS], flags: [], active: false, naics: '', status: [], owner: '', radius: 0, city: '', zip: '', min: '', max: ''}); openFilters(); };
   $('#applyFilters').onclick = () => {
     F.states = picked($('#stateChips')); F.bands = picked($('#bandChips')); F.flags = picked($('#flagChips'));
     F.status = picked($('#statusChips')); F.owner = $('#ownerSel').value;
     F.radius = +(picked($('#radiusChips'))[0] || 0);
     if (F.owner === 'me' && !me) { $('#filters').hidden = true; return chooseBanker().then(() => refresh()); }
     F.active = $('#active').checked; F.naics = $('#naics').value.trim();
+    F.city = $('#cityIn').value.trim(); F.zip = $('#zipIn').value.trim(); F.min = $('#minIn').value.trim(); F.max = $('#maxIn').value.trim();
     $('#filters').hidden = true; refresh();
   };
   let qTimer;
@@ -223,9 +236,10 @@
     } else if (mode.kind === 'list') {
       h.hidden = false;
       h.innerHTML = `<a class="back" href="#/lists">← All lists</a><h1>${esc(mode.name || 'List')}</h1>
-        <div class="head-actions"><button class="btn small" id="renameList">Rename</button>
+        <div class="head-actions"><button class="btn small primary" id="bulkHere">+ Add by criteria</button><button class="btn small" id="renameList">Rename</button>
         <a class="btn small" id="exportList" href="/api/export.csv?${listParams()}">Download CSV</a>
         <button class="btn small danger" id="deleteList">Delete list</button></div>`;
+      $('#bulkHere').onclick = () => bulkAdd({listId: mode.id});
       $('#renameList').onclick = async () => {
         const name = await ask({title: 'Rename list', label: 'List name', value: mode.name, ok: 'Rename'});
         if (!name) return;
@@ -254,11 +268,11 @@
     $('#summary').innerHTML = `<b>${total.toLocaleString()}</b> compan${total === 1 ? 'y' : 'ies'}${area}${near}` +
       (fy && mode.kind === 'all' ? ` · FY${fy} prime contract $ to these companies: <b>${money(d.area_prime_latest)}</b> <span title="Subcontract dollars are already inside the primes' totals, so area totals count prime dollars only.">ⓘ</span>` : '') +
       (area ? ` · <a href="#" id="clearArea">Clear map area</a>` : '') +
-      (mode.kind === 'all' && total ? ` · <a href="#" id="saveAsList">Save these as a list</a>` : '');
+      (mode.kind === 'all' && total ? ` · <a href="#" id="saveAsList">Add these to a list</a>` : '');
     const ca = $('#clearArea'); if (ca) ca.onclick = (e) => { e.preventDefault(); F.bbox = ''; loadList(true); };
-    const sl = $('#saveAsList'); if (sl) sl.onclick = (e) => { e.preventDefault(); saveResultsAsList(); };
+    const sl = $('#saveAsList'); if (sl) sl.onclick = (e) => { e.preventDefault(); bulkAdd({fromSearch: true}); };
     const empty = mode.kind === 'mine' ? 'No companies are assigned to you yet. Open a company and set its relationship to assign it.'
-      : mode.kind === 'list' ? 'This list is empty. Open any company and use “Lists” to add it here.'
+      : mode.kind === 'list' ? 'This list is empty. Use “+ Add by criteria” above, or open any company and tick this list.'
       : meta && !meta.companies ? 'Data is still loading for the first time. Check back in a little while.' : 'No companies match these filters.';
     $('#results').innerHTML = rows.length ? rows.map(card).join('') : `<div class="empty">${empty}</div>`;
     $('#moreBtn').hidden = rows.length >= total;
@@ -269,16 +283,6 @@
     await api(`/api/lists/${mode.id}/companies/${encodeURIComponent(x.dataset.remove)}`, {method: 'DELETE'});
     x.closest('.card').remove(); total--; toast('Removed from list');
   };
-  async function saveResultsAsList() {
-    const name = await ask({title: 'Save as a list', label: 'List name', ok: 'Save list',
-      hint: total > 5000 ? 'Lists hold up to 5,000 companies; the top 5,000 in the current sort are saved.' : `${total.toLocaleString()} companies will be added.`});
-    if (!name) return;
-    try {
-      const ids = await api(`/api/companies?${params({ids_only: 1})}`);
-      const l = await api('/api/lists', {method: 'POST', json: {name, company_ids: ids}});
-      toast(`Saved ${ids.length.toLocaleString()} companies to “${l.name}”`);
-    } catch (e) { toast(e.message); }
-  }
   $('#moreBtn').onclick = () => loadList(false);
 
   /* ---------- map ---------- */
@@ -414,13 +418,13 @@
   function relPanel(d) {
     const r = d.relationship, el = $('#relPanel');
     const when = (t) => t ? new Date(t).toLocaleDateString([], {month: 'short', day: 'numeric', year: 'numeric'}) : '';
-    const hist = (d.history || []).map((h) => `<li><b>${h.status ? esc(statusLabel(h.status)) : 'Designation cleared'}</b>${h.owner_name ? ` · ${esc(h.owner_name)}` : ''}
+    const hist = (d.history || []).map((h) => `<li><b>${h.status ? esc(statusLabel(h.status)) : 'Reset to UQP'}</b>${h.owner_name ? ` · ${esc(h.owner_name)}` : ''}
       <span class="sub">${esc(when(h.changed_at))}${h.changed_by_name ? ` by ${esc(h.changed_by_name)}` : ''}</span>${h.note ? `<div class="hnote">${esc(h.note)}</div>` : ''}</li>`).join('');
     el.innerHTML = `<h2>Relationship</h2>
       ${r ? `<div class="rel-now">${statusTag(r.status)}${r.owner_name ? `<span class="owner">Account owner: <b>${esc(r.owner_name)}</b></span>` : '<span class="owner sub">No account owner</span>'}</div>
         ${r.note ? `<p class="rel-note">${esc(r.note)}</p>` : ''}
         <p class="note">Set ${esc(when(r.updated_at))}${r.updated_by_name ? ` by ${esc(r.updated_by_name)}` : ''}.</p>`
-        : '<p class="note" style="margin-top:0">Not designated yet.</p>'}
+        : `<div class="rel-now">${statusTag('uqp')}<span class="owner sub">Default · no account owner</span></div>`}
       <button class="btn primary small" id="relEdit">${r ? 'Change' : 'Set relationship'}</button>
       ${hist ? `<details class="hist"><summary>History (${d.history.length})</summary><ul>${hist}</ul></details>` : ''}`;
     $('#relEdit').onclick = () => editRelationship(d);
@@ -435,20 +439,20 @@
       <h2>Relationship</h2>
       <p class="sub">${esc(title(d.name))}</p>
       <label class="lbl">Designation</label>
-      <div class="chips" id="relStatus">${st.map((x) => `<button type="button" class="chip st-chip ${r.status === x.key ? 'on' : ''}" data-v="${x.key}" style="--c:${STATUS_COLORS[x.key]}">${esc(x.label)}</button>`).join('')}</div>
+      <div class="chips" id="relStatus">${st.map((x) => `<button type="button" class="chip st-chip ${(r.status || 'uqp') === x.key ? 'on' : ''}" data-v="${x.key}" style="--c:${STATUS_COLORS[x.key]}">${esc(x.label)}</button>`).join('')}</div>
       <label class="lbl" for="relOwner">Account owner <span class="req" id="ownerReq" hidden>required for prospects</span></label>
       <div class="row"><select id="relOwner" class="full"><option value="">No owner</option>${ownerOptions('', {any: false})}</select>
         <button type="button" class="btn small" id="addBanker">+ Banker</button></div>
       <label class="lbl" for="relNote">Note <span class="req" id="noteReq" hidden></span></label>
       <textarea id="relNote" rows="3" placeholder="Optional"></textarea>
       <p class="err" id="relErr"></p>
-      <div class="sheet-foot">${r.status ? '<button type="button" class="btn ghost" id="relClear">Clear designation</button>' : '<span></span>'}
+      <div class="sheet-foot">${r.status ? '<button type="button" class="btn ghost" id="relClear">Reset to UQP</button>' : '<span></span>'}
         <button type="button" class="btn ghost" id="relCancel">Cancel</button><button type="submit" class="btn primary" id="relSave">Save</button></div>
     </form>`;
     const sel = $('#relOwner'), note = $('#relNote'), err = $('#relErr');
     sel.value = r.owner_id || '';
     note.value = r.note || '';
-    let status = r.status || '';
+    let status = r.status || 'uqp';
     const sync = () => {
       const x = STATUS()[status] || {};
       $('#ownerReq').hidden = !x.owner_required;
@@ -473,7 +477,7 @@
       try {
         const res = await api(`/api/companies/${encodeURIComponent(d.id)}/relationship`, {method: 'PUT', json: payload});
         d.relationship = res.relationship; d.history = res.history; dlg.close(); relPanel(d);
-        toast(payload.status ? `Marked as ${statusLabel(payload.status)}` : 'Designation cleared');
+        toast(payload.status ? `Marked as ${statusLabel(payload.status)}` : 'Reset to UQP');
       } catch (e) { err.textContent = e.message; }
     };
     if ($('#relClear')) $('#relClear').onclick = () => save({status: null});
@@ -589,8 +593,9 @@
     const v = $('#listsView');
     v.innerHTML = '<p class="empty">Loading…</p>';
     const ls = await api('/api/lists');
-    v.innerHTML = `<div class="page-head"><h1>Lists</h1><p class="sub">Your team’s custom lists of companies. Add companies from any company page, or use “Save these as a list” on search results.</p>
-      <form class="row" id="createList"><input id="createListName" placeholder="New list name" autocomplete="off"><button class="btn primary">Create list</button></form></div>
+    v.innerHTML = `<div class="page-head"><h1>Lists</h1><p class="sub">Your team’s custom lists of companies. Add companies one at a time from a company page, or in bulk by criteria.</p>
+      <div class="head-actions"><button class="btn primary" id="bulkBtn">+ Add companies by criteria</button></div>
+      <form class="row" id="createList"><input id="createListName" placeholder="New empty list name" autocomplete="off"><button class="btn">Create list</button></form></div>
       <div class="results">${ls.length ? ls.map((l) => `<a class="card list-card" href="#/lists/${l.id}">
         <div><div class="name">${esc(l.name)}</div><div class="where">${l.created_by_name ? `Made by ${esc(l.created_by_name)} · ` : ''}${new Date(l.created_at).toLocaleDateString()}</div></div>
         <div class="money"><div class="rev">${l.n.toLocaleString()}</div><div class="fy">compan${l.n === 1 ? 'y' : 'ies'}</div></div></a>`).join('')
@@ -600,6 +605,89 @@
       const name = $('#createListName').value.trim(); if (!name) return;
       try { const l = await api('/api/lists', {method: 'POST', json: {name}}); location.hash = `#/lists/${l.id}`; } catch (err) { toast(err.message); }
     };
+    $('#bulkBtn').onclick = () => bulkAdd({});
+  }
+
+  /* ---------- bulk add to a list by criteria ---------- */
+  // From a list page it adds to that list; from Search it starts from the current search.
+  async function bulkAdd({listId = null, fromSearch = false}) {
+    const ls = await api('/api/lists');
+    const st = meta?.statuses || [];
+    const start = fromSearch
+      ? {status: F.status.length ? [...F.status] : st.filter((x) => x.key !== 'archive').map((x) => x.key), states: [...F.states], city: F.city, zip: F.zip, min: F.min, max: F.max}
+      : {status: ['uqp'], states: [], city: '', zip: '', min: '', max: ''};
+    // Criteria from Search that this form doesn't show (size, certifications, NAICS, distance...) ride along.
+    const extra = {};
+    if (fromSearch) for (const [k, v] of new URLSearchParams(params())) if (!['status', 'states', 'city', 'zip', 'min', 'max', 'sort', 'near'].includes(k)) extra[k] = v;
+    if (fromSearch && extra.radius && here) extra.near = `${here.lat.toFixed(5)},${here.lon.toFixed(5)}`;
+    const dlg = $('#dlg');
+    dlg.innerHTML = `<form method="dialog" class="form" id="bulkForm" novalidate>
+      <h2>Add companies to a list</h2>
+      <p class="sub">Every company matching all of these is added. Companies already on the list are skipped.</p>
+      <label class="lbl">Relationship</label>
+      <div class="chips" id="bStatus">${st.map((x) => `<button type="button" class="chip st-chip ${start.status.includes(x.key) ? 'on' : ''}" data-v="${x.key}" style="--c:${STATUS_COLORS[x.key]}">${esc(x.label)}</button>`).join('')}</div>
+      <label class="lbl">HQ state</label>
+      <div class="chips" id="bStates">${(meta?.states || []).map((x) => `<button type="button" class="chip ${start.states.includes(x) ? 'on' : ''}" data-v="${x}">${x}</button>`).join('')}</div>
+      <label class="lbl" for="bCity">HQ city</label>
+      <input id="bCity" class="full" placeholder="Any city, or e.g. Reston, Herndon" value="${esc(start.city)}" autocomplete="off">
+      <label class="lbl" for="bZip">HQ ZIP code</label>
+      <input id="bZip" class="full" inputmode="numeric" placeholder="Any ZIP, or e.g. 20190, 20191 (201 = all 201xx)" value="${esc(start.zip)}" autocomplete="off">
+      <label class="lbl">Latest FY federal $ (FY${meta?.latest_fy || ''})</label>
+      <div class="range"><input id="bMin" placeholder="At least, e.g. 5M" value="${esc(start.min)}" inputmode="decimal" autocomplete="off"><span>to</span>
+        <input id="bMax" placeholder="At most, e.g. 250M" value="${esc(start.max)}" inputmode="decimal" autocomplete="off"></div>
+      ${Object.keys(extra).length ? '<p class="note">Also uses your other search filters (size, certifications, NAICS, distance and so on).</p>' : ''}
+      <div class="match" id="bCount">Counting…</div>
+      <label class="lbl" for="bList">Add to</label>
+      <select id="bList" class="full">${listId ? '' : '<option value="new">A new list…</option>'}${ls.map((l) => `<option value="${l.id}" ${l.id === listId ? 'selected' : ''}>${esc(l.name)} (${l.n.toLocaleString()})</option>`).join('')}</select>
+      <input id="bNew" class="full" placeholder="New list name" autocomplete="off" style="margin-top:8px">
+      <p class="err" id="bErr"></p>
+      <div class="sheet-foot"><span></span><button type="button" class="btn ghost" id="bCancel">Cancel</button><button class="btn primary" id="bGo" disabled>Add</button></div>
+    </form>`;
+    const chipsOf = (id) => [...$(id).querySelectorAll('.chip.on')].map((b) => b.dataset.v);
+    const criteria = () => {
+      const c = {...extra, status: chipsOf('#bStatus').join(','), states: chipsOf('#bStates').join(','),
+        city: $('#bCity').value.trim(), zip: $('#bZip').value.trim(), min: parseMoney($('#bMin').value), max: parseMoney($('#bMax').value)};
+      for (const k of Object.keys(c)) if (c[k] === '' || c[k] == null) delete c[k];
+      return c;
+    };
+    let n = 0, timer, seq = 0;
+    const recount = () => {
+      clearTimeout(timer);
+      timer = setTimeout(async () => {
+        const my = ++seq, c = criteria();
+        const bad = ['bMin', 'bMax'].find((id) => $('#' + id).value.trim() && parseMoney($('#' + id).value) == null);
+        if (bad) { $('#bCount').textContent = 'Enter dollar amounts like 500K, 5M or 1.2B.'; $('#bGo').disabled = true; return; }
+        if (!c.status) { $('#bCount').textContent = 'Pick at least one relationship.'; $('#bGo').disabled = true; return; }
+        const d = await api(`/api/companies?${new URLSearchParams({...c, limit: 0})}`);
+        if (my !== seq) return;
+        n = d.total;
+        $('#bCount').innerHTML = `<b>${n.toLocaleString()}</b> compan${n === 1 ? 'y matches' : 'ies match'}`;
+        $('#bGo').disabled = !n; $('#bGo').textContent = n ? `Add ${n.toLocaleString()} compan${n === 1 ? 'y' : 'ies'}` : 'Add';
+      }, 250);
+    };
+    const syncNew = () => { $('#bNew').hidden = $('#bList').value !== 'new'; };
+    ['#bStatus', '#bStates'].forEach((id) => { $(id).onclick = (e) => { const b = e.target.closest('.chip'); if (b) { b.classList.toggle('on'); recount(); } }; });
+    ['#bCity', '#bZip', '#bMin', '#bMax'].forEach((id) => { $(id).oninput = recount; });
+    $('#bList').onchange = syncNew;
+    $('#bCancel').onclick = () => dlg.close();
+    $('#bulkForm').onsubmit = async (e) => {
+      e.preventDefault();
+      $('#bErr').textContent = '';
+      try {
+        let lid = $('#bList').value, name;
+        if (lid === 'new') {
+          name = $('#bNew').value.trim();
+          if (!name) { $('#bErr').textContent = 'Name the new list.'; return $('#bNew').focus(); }
+          const l = await api('/api/lists', {method: 'POST', json: {name}}); lid = l.id;
+        } else name = ls.find((l) => String(l.id) === String(lid))?.name;
+        $('#bGo').disabled = true; $('#bGo').textContent = 'Adding…';
+        const r = await api(`/api/lists/${lid}/bulk`, {method: 'POST', json: {criteria: criteria()}});
+        dlg.close();
+        toast(`Added ${r.added.toLocaleString()} to “${name}”${r.added < n ? ` (${(n - r.added).toLocaleString()} were already on it)` : ''}`);
+        if (String(mode.id) === String(lid) && location.hash.startsWith('#/lists/')) loadList(true); else location.hash = `#/lists/${lid}`;
+      } catch (err) { $('#bErr').textContent = err.message; $('#bGo').disabled = false; $('#bGo').textContent = `Add ${n.toLocaleString()}`; }
+    };
+    syncNew(); recount(); dlg.showModal();
   }
 
   /* ---------- who is using the app ---------- */

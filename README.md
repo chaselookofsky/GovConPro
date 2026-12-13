@@ -34,14 +34,18 @@ SAM.gov entity API       ──► pipeline/sam.py        website, registration,
 
 * **Who's using the app:** tap the round initials button (top right) and pick or add your name. It's saved on that
   device and stamped on every change you make. Everyone still opens the app with the one shared access code.
-* **Relationship designation** (on each company page): UQP, Prospect, Client, Former Client or Archive.
+* **Relationship designation** (on each company page): UQP, Prospect, Client, Former Client or Archive. Every company
+  is **UQP by default** until someone designates it otherwise; "Reset to UQP" puts it back.
   * **Prospect** must have an account owner (defaults to you).
   * **Former Client** needs a note saying why they left; **Archive** needs a note saying why it was archived.
   * Every change is kept in the company's history. Archived companies are hidden from the List and Map unless you
     filter for Archive (they still show inside custom lists).
 * **Mine:** the companies where you're the account owner, filterable by designation.
-* **Lists:** custom lists the whole team shares. Add a company from its page, or use "Save these as a list" on any
-  search. Each list can be renamed, deleted or downloaded as CSV.
+* **Lists:** custom lists the whole team shares. Add a company from its page, or in bulk with **+ Add companies by
+  criteria** (relationship, HQ state, city, ZIP or ZIP prefix, and a latest-FY federal $ range such as 5M to 250M).
+  The form shows how many companies match before you add them; companies already on the list are skipped. "Add these
+  to a list" on Search starts the same form from your current search. Lists can be renamed, deleted or downloaded as CSV.
+* **Search filters** also include HQ city, ZIP and the federal $ range.
 * **Distance:** "📍 Near me" asks the browser for your location, then sorts nearest-first (Search → List) or zooms to you (Search → Map).
   Filters → *Distance from me* limits results to 5–100 miles; cards, map pop-ups and company pages show miles away
   with a Directions link. Your location stays in your browser; it is only sent with searches to sort by distance.
