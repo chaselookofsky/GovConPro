@@ -84,6 +84,7 @@ def rebuild(con):
         h = rec[hq]
         newest = max((rec[u] for u in uids), key=lambda r: r["last_date"] or "")
         name = newest["parent_name"] if cid not in rec else (rec[cid]["name"] or newest["parent_name"])
+        dba = (h.get("dba") or "") if h.get("dba") and h["dba"].upper() != (name or "").upper() else ""
         lat, lon = geocode_zip(h["zip"])
         fys = sorted(fy for fy, v in by_fy.items() if v[0] or v[1])
         rev = lambda fy: sum(by_fy[fy]) if fy in by_fy else 0.0
@@ -91,7 +92,7 @@ def rebuild(con):
         flags = {f: max(rec[u][f] or 0 for u in uids) for f in FLAGS}
         flags["small"] = h["small"] or 0
         companies.append({
-            "id": cid, "name": name, "hq_uei": hq, "hq_inferred": inferred,
+            "id": cid, "name": name, "dba": dba, "hq_uei": hq, "hq_inferred": inferred,
             "address": h["address"], "city": h["city"], "state": h["state"], "zip": h["zip"], "county": h["county"],
             "lat": lat, "lon": lon,
             "total_prime": sum(v[0] for v in by_fy.values()), "total_sub": sum(v[1] for v in by_fy.values()),

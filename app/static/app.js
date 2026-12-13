@@ -214,7 +214,7 @@
     const away = r.miles != null ? `<span class="away">${miles(r.miles)} away</span> · ` : '';
     const remove = mode.kind === 'list' ? `<button class="x" data-remove="${esc(r.id)}" title="Remove from this list" aria-label="Remove from this list">×</button>` : '';
     return `<a class="card" href="#/company/${encodeURIComponent(r.id)}">${remove}
-      <div><div class="name">${esc(title(r.name))}</div>
+      <div><div class="name">${esc(title(r.name))}</div>${r.dba ? `<div class="dba">DBA ${esc(title(r.dba))}</div>` : ''}
         <div class="where">${away}${esc(title(r.city))}${r.city ? ', ' : ''}${esc(r.state || '')}${r.n_locations > 1 ? ` · ${r.n_locations} locations` : ''}</div></div>
       <div class="money"><div class="rev">${money(rev)}</div><div class="fy">FY${fy} federal $</div>${delta}</div>
       ${t > 0 ? `<div class="split" title="Prime ${money(p)} · Sub ${money(s)}"><i class="p" style="width:${(p / t) * 100}%"></i><i class="s" style="width:${(s / t) * 100}%"></i></div>` : ''}
@@ -338,12 +338,12 @@
     const pts = await api(`/api/map?${params({bbox: ''}).replace(/&?bbox=[^&]*/, '')}`);
     cluster.clearLayers();
     const fy = meta?.latest_fy;
-    const markers = pts.map(([id, name, lat, lon, rev, band, status]) => {
+    const markers = pts.map(([id, name, lat, lon, rev, band, status, dba]) => {
       const ring = status ? `box-shadow:0 0 0 3px ${STATUS_COLORS[status]},0 1px 3px rgba(0,0,0,.4)` : '';
       const m = L.marker([lat, lon], {icon: L.divIcon({className: '', html: `<div class="pin" style="background:${BAND_COLORS[band] || '#16335c'};${ring}"></div>`, iconSize: [14, 14]})});
       m.bindPopup(() => {
         const away = here ? `<div class="pop-away">${miles(distance(here.lat, here.lon, lat, lon))} from you · <a href="https://www.google.com/maps/dir/?api=1&origin=${here.lat},${here.lon}&destination=${lat},${lon}" target="_blank" rel="noopener">Directions</a></div>` : '';
-        return `<b>${esc(title(name))}</b><br>FY${fy}: ${money(rev)} · ${esc(band)}${status ? `<br>${statusTag(status)}` : ''}${away}<a href="#/company/${encodeURIComponent(id)}">Open company →</a>`;
+        return `<b>${esc(title(name))}</b>${dba ? `<br><i>DBA ${esc(title(dba))}</i>` : ''}<br>FY${fy}: ${money(rev)} · ${esc(band)}${status ? `<br>${statusTag(status)}` : ''}${away}<a href="#/company/${encodeURIComponent(id)}">Open company →</a>`;
       });
       return m;
     });
@@ -493,6 +493,47 @@
     dlg.showModal();
   }
 
+  /* ---------- website and LinkedIn ---------- */
+  // A saved link opens the page itself; otherwise the button runs a search for the company.
+  const plainName = (n) => title(n).replace(/[,.]?\s+\b(LLC|INC|CORP|CORPORATION|CO|LP|LLP|PLLC|PC|LTD|COMPANY|INCORPORATED)\b\.?/gi, '').trim();
+  const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return u; } };
+  function linksBar(d) {
+    const k = d.links || {}, samSite = d.sam?.found && d.sam.website ? (/^https?:/i.test(d.sam.website) ? d.sam.website : 'https://' + d.sam.website) : '';
+    const site = k.website || samSite, who = d.dba ? title(d.dba) : plainName(d.name);
+    const where = [title(d.city), d.state].filter(Boolean).join(' ');
+    const google = `https://www.google.com/search?q=${encodeURIComponent(`"${who}" ${where} official website`)}`;
+    const li = `https://www.linkedin.com/search/results/companies/?keywords=${encodeURIComponent(who)}`;
+    $('#linksBar').innerHTML =
+      (site ? `<a class="btn small link-btn" href="${esc(site)}" target="_blank" rel="noopener">🌐 ${esc(hostOf(site))}</a>`
+            : `<a class="btn small link-btn find" href="${esc(google)}" target="_blank" rel="noopener">🌐 Find website</a>`) +
+      (k.linkedin ? `<a class="btn small link-btn li" href="${esc(k.linkedin)}" target="_blank" rel="noopener"><b>in</b> LinkedIn</a>`
+                  : `<a class="btn small link-btn li find" href="${esc(li)}" target="_blank" rel="noopener"><b>in</b> Find on LinkedIn</a>`) +
+      `<button class="btn small ghost" id="editLinks">${k.website || k.linkedin ? 'Edit links' : 'Save links'}</button>`;
+    $('#editLinks').onclick = () => editLinks(d, {site, samSite, google, li});
+  }
+  function editLinks(d, {samSite, google, li}) {
+    const k = d.links || {}, dlg = $('#dlg');
+    dlg.innerHTML = `<form method="dialog" class="form" id="linkForm" novalidate>
+      <h2>Website &amp; LinkedIn</h2><p class="sub">${esc(title(d.name))}. Paste the exact pages; everyone on the team will see them.</p>
+      <label class="lbl" for="lkSite">Website</label>
+      <input id="lkSite" class="full" inputmode="url" placeholder="${esc(samSite || 'e.g. acme.com')}" value="${esc(k.website || '')}" autocomplete="off">
+      <p class="note">${samSite ? `SAM.gov lists ${esc(hostOf(samSite))}; leave blank to use it.` : `Not sure? <a href="${esc(google)}" target="_blank" rel="noopener">Search Google</a>.`}</p>
+      <label class="lbl" for="lkLi">LinkedIn company page</label>
+      <input id="lkLi" class="full" inputmode="url" placeholder="https://www.linkedin.com/company/…" value="${esc(k.linkedin || '')}" autocomplete="off">
+      <p class="note"><a href="${esc(li)}" target="_blank" rel="noopener">Search LinkedIn</a>, open the company, and copy its address.</p>
+      <p class="err" id="lkErr"></p>
+      <div class="sheet-foot"><span></span><button type="button" class="btn ghost" id="lkCancel">Cancel</button><button class="btn primary">Save</button></div></form>`;
+    $('#lkCancel').onclick = () => dlg.close();
+    $('#linkForm').onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        d.links = await api(`/api/companies/${encodeURIComponent(d.id)}/links`, {method: 'PUT', json: {website: $('#lkSite').value, linkedin: $('#lkLi').value}});
+        dlg.close(); linksBar(d); toast('Links saved');
+      } catch (err) { $('#lkErr').textContent = err.message; }
+    };
+    dlg.showModal();
+  }
+
   /* ---------- custom lists on the company page ---------- */
   function listPanel(d) {
     const el = $('#listPanel');
@@ -536,13 +577,14 @@
     v.innerHTML = `
       <a class="back" href="${esc(lastListHash)}">← Back</a>
       <div class="d-head">
-        <h1>${esc(title(d.name))}</h1>
+        <h1>${esc(title(d.name))}</h1>${d.dba ? `<div class="dba-line">Doing business as <b>${esc(title(d.dba))}</b></div>` : ''}
         <div class="addr">${esc(addr)}${d.hq_inferred ? ' <span class="tag" title="The parent company has no contracts in the loaded states, so this is its largest location here.">HQ inferred</span>' : ''}
           · <a href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(addr)}" target="_blank" rel="noopener">Map</a></div>
         ${here && d.lat != null ? `<div class="away-line"><b>${miles(distance(here.lat, here.lon, d.lat, d.lon))}</b> from you (straight line) ·
           <a href="https://www.google.com/maps/dir/?api=1&origin=${here.lat},${here.lon}&destination=${encodeURIComponent(addr)}" target="_blank" rel="noopener">Directions</a></div>`
           : d.lat != null ? `<div class="away-line"><a href="#" id="howFar">How far is this from me?</a></div>` : ''}
         <div class="tags"><span class="tag gold">${esc(d.size_band)}</span>${tags}</div>
+        <div class="links" id="linksBar"></div>
       </div>
       <div class="cols rel">
         <div class="panel" id="relPanel"></div>
@@ -570,7 +612,7 @@
         ${d.officers.length ? `<div class="panel"><h2>Executives reported to USAspending</h2><table class="rows">${d.officers.map((o) => `<tr><td>${esc(o.name)}</td><td class="n sub">as of ${esc((o.last_date || '').slice(0, 7))}</td></tr>`).join('')}</table><p class="note">Highly compensated officers that the company reported with its contracts.</p></div>` : ''}
       </div>
       <p class="note" style="margin-top:16px">Parent UEI ${esc(d.id)} · <a href="https://sam.gov/entity/${encodeURIComponent(d.hq_uei)}/coreData" target="_blank" rel="noopener">SAM.gov entity</a></p>`;
-    relPanel(d); listPanel(d);
+    relPanel(d); listPanel(d); linksBar(d);
     const hf = $('#howFar'); if (hf) hf.onclick = async (e) => { e.preventDefault(); if (await locate()) showCompany(id); };
     const sb = $('#samBtn');
     if (sb) sb.onclick = async () => {

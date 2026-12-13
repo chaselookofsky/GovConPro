@@ -23,12 +23,12 @@ CREATE INDEX IF NOT EXISTS ix_agg_subprime_src ON agg_subprime(src);
 
 -- Latest known details for each recipient (a single registered entity / UEI).
 CREATE TABLE IF NOT EXISTS recipients (uei TEXT PRIMARY KEY, name TEXT, parent_uei TEXT, parent_name TEXT,
-    address TEXT, city TEXT, state TEXT, zip TEXT, county TEXT, phone TEXT, last_date TEXT,
+    address TEXT, city TEXT, state TEXT, zip TEXT, county TEXT, phone TEXT, last_date TEXT, dba TEXT,
     small INTEGER, woman INTEGER, veteran INTEGER, sdvosb INTEGER, c8a INTEGER, hubzone INTEGER, minority INTEGER);
 CREATE TABLE IF NOT EXISTS officers (uei TEXT, name TEXT, last_date TEXT, PRIMARY KEY (uei, name));
 
 -- Rolled up to parent company; rebuilt from the tables above after each load.
-CREATE TABLE IF NOT EXISTS companies (id TEXT PRIMARY KEY, name TEXT, hq_uei TEXT, hq_inferred INTEGER,
+CREATE TABLE IF NOT EXISTS companies (id TEXT PRIMARY KEY, name TEXT, dba TEXT, hq_uei TEXT, hq_inferred INTEGER,
     address TEXT, city TEXT, state TEXT, zip TEXT, county TEXT, lat REAL, lon REAL,
     total_prime REAL, total_sub REAL, latest_fy INTEGER, rev_latest REAL, prime_latest REAL, sub_latest REAL,
     rev_prior REAL, rev_peak REAL, first_fy INTEGER, last_fy INTEGER, n_locations INTEGER,
@@ -66,6 +66,9 @@ CREATE TABLE IF NOT EXISTS lists (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEX
 CREATE TABLE IF NOT EXISTS list_items (list_id INTEGER, company_id TEXT, added_at TEXT, added_by INTEGER,
     PRIMARY KEY (list_id, company_id));
 CREATE INDEX IF NOT EXISTS ix_list_items_company ON list_items(company_id);
+-- Website and LinkedIn addresses a banker confirmed for a company.
+CREATE TABLE IF NOT EXISTS company_links (company_id TEXT PRIMARY KEY, website TEXT, linkedin TEXT,
+    updated_at TEXT, updated_by INTEGER);
 """
 
 
@@ -75,7 +78,25 @@ def connect(path=None) -> sqlite3.Connection:
     con = sqlite3.connect(path, timeout=60, check_same_thread=False)
     con.row_factory = sqlite3.Row
     con.executescript(SCHEMA)
+    _migrate(con)
     return con
+
+
+# Columns added after the first release; CREATE TABLE IF NOT EXISTS doesn't add them to an existing database.
+ADDED_COLUMNS = {"recipients": {"dba": "TEXT"}, "companies": {"dba": "TEXT"}}
+
+
+def _migrate(con):
+    for table, cols in ADDED_COLUMNS.items():
+        have = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+        for col, typ in cols.items():
+            if col not in have:
+                con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+                if table == "recipients":
+                    # DBA names arrive with newly loaded files: make the next scheduled refresh run right away
+                    # so the two newest fiscal years are re-downloaded with them.
+                    con.execute("DELETE FROM meta WHERE key='last_refresh'")
+    con.commit()
 
 
 def set_meta(con, key, value):

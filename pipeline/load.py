@@ -56,6 +56,18 @@ def _real_name(nm: str) -> bool:
     return len(nm) > 2 and not _NOT_A_NAME.match(" ".join(nm.split()))
 
 
+_DBA_JUNK = re.compile(r"^(N/?A|NONE|NULL|SAME|SAME AS ABOVE|-+|\.+)$", re.I)
+
+
+def _dba(v, legal) -> str:
+    """A 'doing business as' name worth showing: not blank, not a placeholder, not just the legal name again."""
+    v = " ".join((v or "").split())
+    if not v or _DBA_JUNK.match(v):
+        return ""
+    norm = lambda s: re.sub(r"[^A-Z0-9]", "", (s or "").upper())
+    return "" if norm(v) == norm(legal) else v
+
+
 def _zip5(v) -> str:
     v = re.sub(r"\D", "", v or "")
     return v[:5] if len(v) >= 5 else ""
@@ -89,6 +101,7 @@ class _Info:
             if cur:  # keep flags sticky within the file
                 for f in ("small", "woman", "veteran", "sdvosb", "c8a", "hubzone", "minority"):
                     row[f] = max(row[f], cur[f]) if f != "small" else row[f]
+                row["dba"] = row.get("dba") or cur.get("dba") or ""
             self.rows[key] = row
 
 
@@ -131,6 +144,7 @@ def load_zip(con, zpath: Path, state: str, fy: int):
                     "city": r["recipient_city_name"], "state": r["recipient_state_code"],
                     "zip": _zip5(r["recipient_zip_4_code"]), "county": r["recipient_county_name"],
                     "phone": r["recipient_phone_number"], "last_date": date,
+                    "dba": _dba(r.get("recipient_doing_business_as_name"), r["recipient_name"]),
                     "small": 1 if r["contracting_officers_determination_of_business_size_code"] == "S" else 0,
                     "woman": _flag(r["woman_owned_business"]) or _flag(r["women_owned_small_business"]),
                     "veteran": _flag(r["veteran_owned_business"]),
@@ -179,6 +193,7 @@ def load_zip(con, zpath: Path, state: str, fy: int):
                         "address": r["subawardee_address_line_1"], "city": r["subawardee_city_name"],
                         "state": r["subawardee_state_code"], "zip": _zip5(r["subawardee_zip_code"]), "county": "",
                         "phone": "", "last_date": date, "small": 0,
+                        "dba": _dba(r.get("subawardee_dba_name"), r["subawardee_name"]),
                         "woman": int("WOMAN-OWNED" in types or "WOMEN-OWNED" in types or "WOMAN OWNED" in types),
                         "veteran": int("VETERAN" in types),
                         "sdvosb": int("SERVICE DISABLED" in types or "SERVICE-DISABLED" in types),
@@ -205,8 +220,10 @@ def load_zip(con, zpath: Path, state: str, fy: int):
         con.executemany("INSERT INTO agg_agency VALUES (?,?,?,?)", ((src, k, g, a) for (k, g), a in agency.items()))
         con.executemany("INSERT INTO agg_subprime VALUES (?,?,?,?)", ((src, k, p, a) for (k, p), a in subprime.items()))
         cols = ["uei", "name", "parent_uei", "parent_name", "address", "city", "state", "zip", "county", "phone",
-                "last_date", "small", "woman", "veteran", "sdvosb", "c8a", "hubzone", "minority"]
-        upd = ", ".join(f"{c}=excluded.{c}" for c in cols[1:])
+                "last_date", "dba", "small", "woman", "veteran", "sdvosb", "c8a", "hubzone", "minority"]
+        # A newer record without a DBA doesn't wipe out one we already have.
+        upd = ", ".join(f"{c}=COALESCE(NULLIF(excluded.{c}, ''), recipients.{c})" if c == "dba" else f"{c}=excluded.{c}"
+                        for c in cols[1:])
         con.executemany(
             f"INSERT INTO recipients ({','.join(cols)}) VALUES ({','.join('?' * len(cols))}) "
             f"ON CONFLICT(uei) DO UPDATE SET {upd} WHERE excluded.last_date >= COALESCE(recipients.last_date, '')",

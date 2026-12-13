@@ -46,6 +46,11 @@ SAM.gov entity API       ──► pipeline/sam.py        website, registration,
   The form shows how many companies match before you add them; companies already on the list are skipped. "Add these
   to a list" on Search starts the same form from your current search. Lists can be renamed, deleted or downloaded as CSV.
 * **Search filters** also include HQ city, ZIP and the federal $ range.
+* **DBA names** ("doing business as") show under the legal name and are searchable. They come from the contract and
+  subcontract records, or from SAM.gov when the records have none.
+* **Website & LinkedIn** buttons on each company page open the saved page if a banker has saved one. Otherwise they
+  search Google or LinkedIn for the company (by its DBA name if it has one). "Save links" stores the exact addresses for
+  the team; the CSV includes them. The website falls back to the one on the company's SAM.gov registration.
 * **Distance:** "📍 Near me" asks the browser for your location, then sorts nearest-first (Search → List) or zooms to you (Search → Map).
   Filters → *Distance from me* limits results to 5–100 miles; cards, map pop-ups and company pages show miles away
   with a Directions link. Your location stays in your browser; it is only sent with searches to sort by distance.

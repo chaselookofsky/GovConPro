@@ -117,7 +117,11 @@ SORTS = {"rev_latest": "rev_latest", "rev_prior": "rev_prior", "rev_peak": "rev_
          "updated": "r.updated_at"}
 FLAG_COLS = {"small", "woman", "veteran", "sdvosb", "c8a", "hubzone", "minority"}
 BANDS = ["Under $1M", "$1-10M", "$10-50M", "$50-250M", "$250M-2B", "$2B+"]
-FROM = "companies LEFT JOIN relationships r ON r.company_id = companies.id"
+FROM = ("companies LEFT JOIN relationships r ON r.company_id = companies.id "
+        "LEFT JOIN sam_entities s ON s.uei = companies.hq_uei")
+# DBA ("doing business as") name: from the contract records, else from the company's SAM.gov registration.
+DBA_SQL = ("COALESCE(NULLIF(companies.dba, ''), CASE WHEN upper(json_extract(s.data, '$.dba')) <> upper(companies.name) "
+           "THEN json_extract(s.data, '$.dba') END)")
 STATUS_SQL = f"COALESCE(r.status, '{crm.DEFAULT_STATUS}')"  # undesignated companies are UQP
 MILES_PER_DEG = 69.05
 
@@ -141,9 +145,9 @@ def _near(q: dict):
 def _where(q: dict, me=None):
     w, args = [], []
     if q.get("q"):
-        w.append("(name LIKE ? OR city LIKE ? OR top_naics LIKE ? OR companies.id = ?)")
+        w.append(f"(name LIKE ? OR {DBA_SQL} LIKE ? OR city LIKE ? OR top_naics LIKE ? OR companies.id = ?)")
         s = f"%{q['q'].strip()}%"
-        args += [s, s, s, q["q"].strip().upper()]
+        args += [s, s, s, s, q["q"].strip().upper()]
     states = [s for s in (q.get("states") or "").split(",") if s]
     if states:
         w.append(f"state IN ({','.join('?' * len(states))})")
@@ -230,7 +234,7 @@ def _miles(q: dict, lat, lon):
     return round(MILES_PER_DEG * math.sqrt((lat - a) ** 2 + ((lon - b) * k) ** 2), 1)
 
 
-LIST_COLS = ("companies.id, name, city, state, zip, lat, lon, rev_latest, prime_latest, sub_latest, rev_prior, rev_peak, "
+LIST_COLS = ("companies.id, name, " + DBA_SQL + " dba, city, state, zip, lat, lon, rev_latest, prime_latest, sub_latest, rev_prior, rev_peak, "
              "total_prime, total_sub, first_fy, last_fy, n_locations, size_band, top_naics, top_agency, hq_inferred, "
              "small, woman, veteran, sdvosb, c8a, hubzone, minority, " + STATUS_SQL + " status, r.owner_id, "
              "(SELECT name FROM bankers b WHERE b.id = r.owner_id) owner_name")
@@ -262,9 +266,9 @@ def map_points(request: Request):
     q = dict(request.query_params)
     where, args = _where(q, _me(request))
     where = (where + " AND " if where else "WHERE ") + "lat IS NOT NULL"
-    rows = con().execute(f"SELECT companies.id, name, lat, lon, rev_latest, size_band, {STATUS_SQL} status FROM {FROM} {where} "
+    rows = con().execute(f"SELECT companies.id, name, lat, lon, rev_latest, size_band, {STATUS_SQL} status, {DBA_SQL} dba FROM {FROM} {where} "
                          f"ORDER BY rev_latest DESC LIMIT 20000", args).fetchall()
-    return [[r["id"], r["name"], r["lat"], r["lon"], r["rev_latest"], r["size_band"], r["status"]] for r in rows]
+    return [[r["id"], r["name"], r["lat"], r["lon"], r["rev_latest"], r["size_band"], r["status"], r["dba"]] for r in rows]
 
 
 @app.get("/api/companies/{cid}")
@@ -286,10 +290,14 @@ def company(cid: str):
         f"SELECT name, MAX(last_date) last_date FROM officers WHERE uei IN ({','.join('?' * len(ueis))}) "
         f"GROUP BY name ORDER BY last_date DESC LIMIT 15", ueis)] if ueis else []
     d["sam"] = sam.get(c, d["hq_uei"])
+    sam_dba = (d["sam"] or {}).get("dba") or ""
+    if not d.get("dba") and sam_dba.upper() != (d["name"] or "").upper():
+        d["dba"] = sam_dba
     d["sam_available"] = bool(config.SAM_API_KEY) and sam.requests_left(c) > 0
     d["relationship"] = crm.relationship(c, cid)
     d["history"] = crm.history(c, cid)
     d["lists"] = crm.lists(c, company_id=cid)
+    d["links"] = crm.links(c, cid)
     return d
 
 
@@ -314,29 +322,30 @@ def export(request: Request):
     order, oargs = _order(q)
     c = con()
     fy = int(db.get_meta(c, "latest_fy", config.current_fy() - 1))
-    rows = c.execute(f"""SELECT companies.*, {STATUS_SQL} status, r.note rel_note, r.updated_at rel_updated,
-                                (SELECT name FROM bankers b WHERE b.id = r.owner_id) owner_name, s.data sam
-                         FROM {FROM} LEFT JOIN sam_entities s ON s.uei = companies.hq_uei
-                         {where} ORDER BY {order} LIMIT 20000""", args + oargs)
+    rows = c.execute(f"""SELECT companies.*, {DBA_SQL} dba_name, {STATUS_SQL} status, r.note rel_note,
+                                r.updated_at rel_updated, (SELECT name FROM bankers b WHERE b.id = r.owner_id) owner_name,
+                                s.data sam, k.website saved_site, k.linkedin saved_linkedin
+                         FROM {FROM} LEFT JOIN company_links k ON k.company_id = companies.id {where} ORDER BY {order} LIMIT 20000""", args + oargs)
     near = _near(q) is not None
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["Company", "Parent UEI", "Relationship", "Account owner", "Relationship note", "Designated on",
+    w.writerow(["Company", "DBA name", "Parent UEI", "Relationship", "Account owner", "Relationship note", "Designated on",
                 "HQ address", "City", "State", "ZIP", *(["Miles away"] if near else []),
                 f"FY{fy} federal $", f"FY{fy} prime $",
                 f"FY{fy} sub $", f"FY{fy - 1} federal $", "Peak year $", "All-years prime $", "All-years sub $",
                 "First FY", "Last FY", "Size band", "Locations", "Top NAICS", "Top agency", "Small", "8(a)", "WOSB",
-                "SDVOSB", "HUBZone", "Veteran", "Website", "SAM contacts"])
+                "SDVOSB", "HUBZone", "Veteran", "Website", "LinkedIn", "SAM contacts"])
     for r in rows:
         s = json.loads(r["sam"]) if r["sam"] else {}
         pocs = "; ".join(f"{p['name']} ({p['role']})" for p in s.get("points_of_contact", []))
-        w.writerow([r["name"], r["id"], crm.STATUSES.get(r["status"], ""), r["owner_name"] or "", r["rel_note"] or "",
+        w.writerow([r["name"], r["dba_name"] or "", r["id"], crm.STATUSES.get(r["status"], ""), r["owner_name"] or "", r["rel_note"] or "",
                     (r["rel_updated"] or "")[:10], r["address"], r["city"], r["state"], r["zip"],
                     *([_miles(q, r["lat"], r["lon"]) or ""] if near else []), round(r["rev_latest"]),
                     round(r["prime_latest"]), round(r["sub_latest"]), round(r["rev_prior"]), round(r["rev_peak"]),
                     round(r["total_prime"]), round(r["total_sub"]), r["first_fy"], r["last_fy"], r["size_band"],
                     r["n_locations"], r["top_naics"], r["top_agency"], *("Y" if r[f] else "" for f in
-                    ("small", "c8a", "woman", "sdvosb", "hubzone", "veteran")), s.get("website") or "", pocs])
+                    ("small", "c8a", "woman", "sdvosb", "hubzone", "veteran")), r["saved_site"] or s.get("website") or "",
+                    r["saved_linkedin"] or "", pocs])
     name = f"govconpro-{datetime.now().strftime('%Y%m%d')}.csv"
     return Response(buf.getvalue(), media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
@@ -379,6 +388,15 @@ async def put_relationship(cid: str, req: Request):
     rel = _rule(crm.set_relationship, con(), cid, b.get("status"), owner_id=b.get("owner_id"), note=b.get("note"),
                 changed_by=me["id"] if me else None)
     return {"relationship": rel, "history": crm.history(con(), cid)}
+
+
+@app.put("/api/companies/{cid}/links")
+async def put_links(cid: str, req: Request):
+    _company_exists(cid)
+    b = await req.json()
+    me = _me(req)
+    return _rule(crm.set_links, con(), cid, website=b.get("website"), linkedin=b.get("linkedin"),
+                 changed_by=me["id"] if me else None)
 
 
 @app.get("/api/lists")

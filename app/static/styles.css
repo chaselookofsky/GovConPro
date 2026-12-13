@@ -208,6 +208,12 @@ select.full, input.full, .form textarea { width: 100%; }
   background: var(--navy); color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 14px; box-shadow: 0 6px 20px rgba(0,0,0,.25);
   transition: opacity .4s; max-width: calc(100% - 32px); }
 .toast.out { opacity: 0; }
+.card .dba { font-size: 13px; color: var(--navy-2); font-style: italic; margin-top: 1px; }
+.links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.link-btn { gap: 6px; }
+.link-btn.li b { background: #0a66c2; color: #fff; border-radius: 3px; padding: 0 4px; font-size: 12px; line-height: 16px; }
+.link-btn.find { border-style: dashed; color: var(--muted); }
+.dba-line { color: var(--navy-2); margin: -2px 0 6px; font-size: 15px; }
 .range { display: flex; align-items: center; gap: 8px; }
 .range input { flex: 1; min-width: 0; width: 100%; height: 40px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; font-size: 15px; background: #fff; }
 .range span { color: var(--muted); font-size: 13px; }

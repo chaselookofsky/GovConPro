@@ -3,6 +3,7 @@
 These tables hold the bankers' own work, keyed by company id (the parent UEI), so they survive
 every data rebuild. All the rules live here so the API and the tests share them.
 """
+import re
 from datetime import datetime, timezone
 
 # Order matters: it is the order the app shows them in.
@@ -123,6 +124,39 @@ def set_relationship(con, company_id, status, owner_id=None, note="", changed_by
                    VALUES (?, ?, ?, ?, ?, ?)""", (company_id, status, owner_id, note, now, changed_by))
     con.commit()
     return relationship(con, company_id)
+
+
+# ---------- website and LinkedIn ----------
+def _url(v, must_contain=None, label="address"):
+    v = (v or "").strip()
+    if not v:
+        return ""
+    if not re.match(r"^https?://", v, re.I):
+        v = "https://" + v
+    host = re.match(r"^https?://([^/?#\s]+)", v, re.I)
+    if not host or "." not in host.group(1) or " " in v:
+        raise RuleError(f"That doesn't look like a web {label}.")
+    if must_contain and must_contain not in host.group(1).lower():
+        raise RuleError("Paste a linkedin.com address, e.g. https://www.linkedin.com/company/acme")
+    return v
+
+
+def links(con, company_id):
+    r = con.execute("""SELECT l.website, l.linkedin, l.updated_at, b.name updated_by_name FROM company_links l
+                       LEFT JOIN bankers b ON b.id = l.updated_by WHERE company_id=?""", (company_id,)).fetchone()
+    return dict(r) if r else {"website": "", "linkedin": ""}
+
+
+def set_links(con, company_id, website=None, linkedin=None, changed_by=None):
+    cur = links(con, company_id)
+    website = cur.get("website") or "" if website is None else _url(website, label="site address")
+    linkedin = cur.get("linkedin") or "" if linkedin is None else _url(linkedin, "linkedin.com")
+    con.execute("""INSERT INTO company_links (company_id, website, linkedin, updated_at, updated_by) VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(company_id) DO UPDATE SET website=excluded.website, linkedin=excluded.linkedin,
+                   updated_at=excluded.updated_at, updated_by=excluded.updated_by""",
+                (company_id, website, linkedin, _now(), changed_by))
+    con.commit()
+    return links(con, company_id)
 
 
 # ---------- custom lists ----------

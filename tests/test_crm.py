@@ -146,3 +146,35 @@ def test_default_uqp_and_bulk_add_by_criteria(env):
     assert again == {"added": 1, "total": 3}  # only B2 is new; duplicates skipped
     assert t.post(f"/api/lists/{lst['id']}/bulk", json={"criteria": {}}).status_code == 400
     assert t.post("/api/lists/999/bulk", json={"criteria": {"status": "uqp"}}).status_code == 400
+
+
+def test_dba_falls_back_to_sam(env):
+    crm, server, c = env
+    import json
+    from fastapi.testclient import TestClient
+    t = TestClient(server.app)
+    c.execute("UPDATE companies SET dba='ALPHA TECH' WHERE id='A1'")
+    c.execute("INSERT INTO sam_entities VALUES ('B2', '2026-12-01', 1, ?)", (json.dumps({"found": True, "dba": "BRAVO LABS"}),))
+    c.execute("INSERT INTO sam_entities VALUES ('C3', '2026-12-01', 1, ?)", (json.dumps({"found": True, "dba": "Charlie Co"}),))
+    c.commit()
+    rows = {r["id"]: r["dba"] for r in t.get("/api/companies").json()["rows"]}
+    assert rows == {"A1": "ALPHA TECH", "B2": "BRAVO LABS", "C3": None}  # C3's SAM DBA just repeats its name
+    assert [r["id"] for r in t.get("/api/companies?q=labs").json()["rows"]] == ["B2"]
+    assert t.get("/api/companies/B2").json()["dba"] == "BRAVO LABS"
+
+
+def test_company_links(env):
+    crm, server, c = env
+    from fastapi.testclient import TestClient
+    t = TestClient(server.app)
+    assert t.get("/api/companies/A1").json()["links"] == {"website": "", "linkedin": ""}
+    r = t.put("/api/companies/A1/links", json={"website": "alpha.com", "linkedin": "linkedin.com/company/alpha"})
+    assert r.status_code == 200 and r.json()["website"] == "https://alpha.com"
+    assert r.json()["linkedin"] == "https://linkedin.com/company/alpha"
+    assert t.put("/api/companies/A1/links", json={"linkedin": "https://facebook.com/alpha"}).status_code == 400
+    assert t.put("/api/companies/A1/links", json={"website": "not a site"}).status_code == 400
+    # Changing one keeps the other; blank clears.
+    t.put("/api/companies/A1/links", json={"website": ""})
+    assert t.get("/api/companies/A1").json()["links"]["linkedin"] == "https://linkedin.com/company/alpha"
+    assert t.get("/api/companies/A1").json()["links"]["website"] == ""
+    assert "https://linkedin.com/company/alpha" in t.get("/api/export.csv").text
