@@ -6,7 +6,10 @@
   const TARGET_BANDS = BANDS.slice(0, 5);
   const FLAGS = {small: 'Small business', c8a: '8(a)', woman: 'Woman-owned', sdvosb: 'SDVOSB', veteran: 'Veteran-owned', hubzone: 'HUBZone', minority: 'Minority-owned'};
   const SHORT = {small: 'Small', c8a: '8(a)', woman: 'WOSB', sdvosb: 'SDVOSB', veteran: 'Veteran', hubzone: 'HUBZone', minority: 'Minority'};
-  const BAND_COLORS = {'Under $1M': '#9fb3cf', '$1-10M': '#5b84b8', '$10-50M': '#2c5d99', '$50-250M': '#16335c', '$250M-2B': '#d4a944', '$2B+': '#b0412e'};
+  // One clearly different color per revenue range, light-to-strong as companies get bigger.
+  const BAND_COLORS = {'Under $1M': '#9aa5b4', '$1-10M': '#2a9d8f', '$10-50M': '#2f6fdb', '$50-250M': '#7b4fc9', '$250M-2B': '#e08a1e', '$2B+': '#c0392b'};
+  const BAND_SIZE = {'Under $1M': 10, '$1-10M': 12, '$10-50M': 14, '$50-250M': 16, '$250M-2B': 18, '$2B+': 20};
+  const hiddenBands = new Set();
   const STATUS_COLORS = {uqp: '#7d6bb3', prospect: '#2a7de1', client: '#1f8a5b', former: '#c26a1b', archive: '#80868f'};
   const RADII = [5, 10, 25, 50, 100];
   const store = {
@@ -323,8 +326,28 @@
       return b;
     }});
     new Locate().addTo(map);
-    cluster = L.markerClusterGroup({chunkedLoading: true, showCoverageOnHover: false, maxClusterRadius: 50});
+    // Clusters take the color of the biggest revenue range inside them.
+    cluster = L.markerClusterGroup({chunkedLoading: true, showCoverageOnHover: false, maxClusterRadius: 45, disableClusteringAtZoom: 14,
+      iconCreateFunction(c) {
+        const kids = c.getAllChildMarkers();
+        const top = kids.reduce((b, m) => Math.max(b, BANDS.indexOf(m.options.band)), 0);
+        const n = kids.length, d = n < 10 ? 30 : n < 100 ? 36 : 42;
+        return L.divIcon({className: 'band-cluster', iconSize: [d, d],
+          html: `<div style="width:${d}px;height:${d}px;background:${BAND_COLORS[BANDS[top]]}">${n}</div>`});
+      }});
     map.addLayer(cluster);
+    const Legend = L.Control.extend({options: {position: 'topright'}, onAdd() {
+      const el = L.DomUtil.create('div', 'map-legend');
+      L.DomEvent.disableClickPropagation(el);
+      L.DomEvent.disableScrollPropagation(el);
+      el.onclick = (e) => {
+        const b = e.target.closest('[data-band]');
+        if (b) { const v = b.dataset.band; hiddenBands.has(v) ? hiddenBands.delete(v) : hiddenBands.add(v); drawMarkers(); }
+        else if (e.target.closest('.lg-head')) el.classList.toggle('closed');
+      };
+      return el;
+    }});
+    new Legend().addTo(map);
   }
   function sizeMap() {
     const el = $('#map');
@@ -335,19 +358,9 @@
   async function loadMap() {
     ensureMap();
     sizeMap();
-    const pts = await api(`/api/map?${params({bbox: ''}).replace(/&?bbox=[^&]*/, '')}`);
-    cluster.clearLayers();
-    const fy = meta?.latest_fy;
-    const markers = pts.map(([id, name, lat, lon, rev, band, status]) => {
-      const ring = status ? `box-shadow:0 0 0 3px ${STATUS_COLORS[status]},0 1px 3px rgba(0,0,0,.4)` : '';
-      const m = L.marker([lat, lon], {icon: L.divIcon({className: '', html: `<div class="pin" style="background:${BAND_COLORS[band] || '#16335c'};${ring}"></div>`, iconSize: [14, 14]})});
-      m.bindPopup(() => {
-        const away = here ? `<div class="pop-away">${miles(distance(here.lat, here.lon, lat, lon))} from you · <a href="https://www.google.com/maps/dir/?api=1&origin=${here.lat},${here.lon}&destination=${lat},${lon}" target="_blank" rel="noopener">Directions</a></div>` : '';
-        return `<b>${esc(title(name))}</b><br>FY${fy}: ${money(rev)} · ${esc(band)}${status ? `<br>${statusTag(status)}` : ''}${away}<a href="#/company/${encodeURIComponent(id)}">Open company →</a>`;
-      });
-      return m;
-    });
-    cluster.addLayers(markers);
+    mapPts = await api(`/api/map?${params({bbox: ''}).replace(/&?bbox=[^&]*/, '')}`);
+    const pts = mapPts;
+    drawMarkers();
     drawHere();
     const within = here && F.radius ? ` within ${F.radius} mi` : '';
     $('#mapCount').textContent = `${pts.length.toLocaleString()} HQs${within}`;
@@ -359,6 +372,34 @@
       map.fitBounds([[q(la, 0.02), q(lo, 0.02)], [q(la, 0.98), q(lo, 0.98)]], {padding: [10, 10], maxZoom: 11});
       map._fitted = true;
     }
+  }
+  let mapPts = [];
+  function drawLegend() {
+    const el = document.querySelector('.map-legend');
+    if (!el) return;
+    const counts = {};
+    mapPts.forEach((p) => { counts[p[5]] = (counts[p[5]] || 0) + 1; });
+    el.innerHTML = `<div class="lg-head">Revenue range <span class="lg-caret"></span></div>` +
+      BANDS.slice().reverse().filter((b) => counts[b]).map((b) => `<button type="button" data-band="${esc(b)}" class="${hiddenBands.has(b) ? 'off' : ''}">
+        <i style="background:${BAND_COLORS[b]};width:${BAND_SIZE[b]}px;height:${BAND_SIZE[b]}px"></i><span>${esc(b)}</span><em>${counts[b].toLocaleString()}</em></button>`).join('') +
+      `<div class="lg-note">Best of last 3 FYs · tap a range to hide it.<br>Groups take the color of their biggest company.</div>`;
+  }
+  function drawMarkers() {
+    cluster.clearLayers();
+    drawLegend();
+    const fy = meta?.latest_fy;
+    const markers = mapPts.filter((p) => !hiddenBands.has(p[5])).map(([id, name, lat, lon, rev, band, status]) => {
+      const ring = status ? `box-shadow:0 0 0 3px ${STATUS_COLORS[status]},0 1px 3px rgba(0,0,0,.4)` : '';
+      const sz = BAND_SIZE[band] || 14;
+      const m = L.marker([lat, lon], {band, icon: L.divIcon({className: '', iconSize: [sz, sz],
+        html: `<div class="pin" style="width:${sz}px;height:${sz}px;background:${BAND_COLORS[band] || '#16335c'};${ring}"></div>`})});
+      m.bindPopup(() => {
+        const away = here ? `<div class="pop-away">${miles(distance(here.lat, here.lon, lat, lon))} from you · <a href="https://www.google.com/maps/dir/?api=1&origin=${here.lat},${here.lon}&destination=${lat},${lon}" target="_blank" rel="noopener">Directions</a></div>` : '';
+        return `<b>${esc(title(name))}</b><br>FY${fy}: ${money(rev)} · ${esc(band)}${status ? `<br>${statusTag(status)}` : ''}${away}<a href="#/company/${encodeURIComponent(id)}">Open company →</a>`;
+      });
+      return m;
+    });
+    cluster.addLayers(markers);
   }
   $('#areaBtn').onclick = () => {
     const b = map.getBounds();
