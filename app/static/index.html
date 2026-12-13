@@ -20,8 +20,7 @@
 <header class="top">
   <a class="brand" href="#/list"><img src="/static/icon.svg" alt=""><span>GovCon<b>Pro</b></span></a>
   <nav class="views">
-    <a href="#/list" data-view="list">List</a>
-    <a href="#/map" data-view="map">Map</a>
+    <a href="#/list" data-view="search" id="searchTab">Search</a>
     <a href="#/mine" data-view="mine">Mine</a>
     <a href="#/lists" data-view="lists">Lists</a>
   </nav>
@@ -30,6 +29,10 @@
 </header>
 
 <section class="toolbar" id="toolbar">
+  <div class="seg" id="searchMode" role="tablist" aria-label="Show results as">
+    <a href="#/list" data-mode="list" role="tab">☰ List</a>
+    <a href="#/map" data-mode="map" role="tab">◎ Map</a>
+  </div>
   <div class="search">
     <input id="q" type="search" placeholder="Search company, city, NAICS or UEI" autocomplete="off">
   </div>

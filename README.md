@@ -42,7 +42,7 @@ SAM.gov entity API       ──► pipeline/sam.py        website, registration,
 * **Mine:** the companies where you're the account owner, filterable by designation.
 * **Lists:** custom lists the whole team shares. Add a company from its page, or use "Save these as a list" on any
   search. Each list can be renamed, deleted or downloaded as CSV.
-* **Distance:** "📍 Near me" asks the browser for your location, then sorts nearest-first (List) or zooms to you (Map).
+* **Distance:** "📍 Near me" asks the browser for your location, then sorts nearest-first (Search → List) or zooms to you (Search → Map).
   Filters → *Distance from me* limits results to 5–100 miles; cards, map pop-ups and company pages show miles away
   with a Directions link. Your location stays in your browser; it is only sent with searches to sort by distance.
 

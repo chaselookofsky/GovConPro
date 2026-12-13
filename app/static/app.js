@@ -712,7 +712,12 @@
     let [, view, arg] = h.split('/');
     view = view || 'list';
     const listLike = ['list', 'mine'].includes(view) || (view === 'lists' && arg);
-    document.querySelectorAll('.views a').forEach((a) => a.classList.toggle('on', a.dataset.view === view));
+    // List and Map are two ways of showing the same search, under one "Search" tab.
+    const tab = view === 'list' || view === 'map' ? 'search' : view;
+    document.querySelectorAll('.views a').forEach((a) => a.classList.toggle('on', a.dataset.view === tab));
+    $('#searchMode').hidden = tab !== 'search';
+    document.querySelectorAll('#searchMode a').forEach((a) => a.classList.toggle('on', a.dataset.mode === view));
+    if (tab === 'search') { store.set('gcp_search_view', view); $('#searchTab').href = `#/${view}`; }
     $('#listView').hidden = !listLike;
     $('#mapView').hidden = view !== 'map';
     $('#listsView').hidden = !(view === 'lists' && !arg);
@@ -732,6 +737,7 @@
     return loadList(true);
   }
   window.addEventListener('hashchange', route);
+  $('#searchTab').href = `#/${store.get('gcp_search_view', 'list')}`;  // Search reopens List or Map, whichever was last used
   (async () => { meButton(); nearLabel(); await Promise.all([loadMeta(), loadBankers()]);
     if (me && !bankers.some((b) => b.id === me.id)) setMe(null);  // banker was removed
     filterCount(); route(); })();
