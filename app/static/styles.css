@@ -85,8 +85,21 @@ main { max-width: 1100px; margin: 0 auto; }
   padding: 6px 6px 6px 16px; box-shadow: 0 4px 16px rgba(0,0,0,.18); font-size: 13px; white-space: nowrap; }
 .map-bar .btn { border-radius: 999px; }
 .pin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 1px 3px rgba(0,0,0,.4); }
-.marker-cluster-small, .marker-cluster-medium, .marker-cluster-large { background: rgba(212,169,68,.35); }
-.marker-cluster-small div, .marker-cluster-medium div, .marker-cluster-large div { background: var(--navy); color: #fff; font-weight: 700; font-size: 11px; }
+.band-cluster div { display: grid; place-items: center; border-radius: 50%; color: #fff; font-weight: 700; font-size: 12px;
+  border: 3px solid rgba(255,255,255,.9); box-shadow: 0 1px 5px rgba(0,0,0,.35); text-shadow: 0 1px 1px rgba(0,0,0,.3); }
+.map-legend { background: #fff; border-radius: 12px; padding: 8px 10px; box-shadow: 0 2px 10px rgba(0,0,0,.18); font-size: 12.5px; min-width: 150px; }
+.map-legend .lg-head { font-weight: 700; cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 4px; }
+.map-legend .lg-caret::after { content: '▾'; color: var(--muted); }
+.map-legend.closed .lg-caret::after { content: '▸'; }
+.map-legend.closed button, .map-legend.closed .lg-note { display: none; }
+.map-legend.closed .lg-head { margin: 0; }
+.map-legend button { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: none; padding: 4px 0; cursor: pointer; font: inherit; color: var(--ink); text-align: left; }
+.map-legend button i { display: inline-block; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.15); flex: none; }
+.map-legend button span { flex: 1; }
+.map-legend button em { font-style: normal; color: var(--muted); font-variant-numeric: tabular-nums; }
+.map-legend button.off { opacity: .35; }
+.map-legend button.off span { text-decoration: line-through; }
+.map-legend .lg-note { color: var(--muted); font-size: 11px; margin-top: 4px; }
 .leaflet-popup-content { margin: 12px 14px; font-size: 13px; }
 .leaflet-popup-content b { font-size: 14px; }
 
