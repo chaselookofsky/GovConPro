@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b1f3a">
+<title>GovConPro – Sign in</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body class="login">
+<form class="login-card" id="f">
+  <img src="/static/icon.svg" alt="" width="56" height="56">
+  <h1>GovCon<b>Pro</b></h1>
+  <p>Federal contractor prospecting</p>
+  <input id="code" type="password" placeholder="Access code" autocomplete="current-password" autofocus>
+  <button class="btn primary" type="submit">Enter</button>
+  <p class="err" id="err"></p>
+</form>
+<script>
+document.getElementById('f').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const r = await fetch('/api/login', {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({code: document.getElementById('code').value})});
+  if (r.ok) location.href = '/'; else document.getElementById('err').textContent = 'That code didn’t work.';
+});
+</script>
+</body>
+</html>

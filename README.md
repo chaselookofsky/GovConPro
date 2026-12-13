@@ -1,2 +1,56 @@
 # GovConPro
-Find, vet, and win clients in the government contracting space
+
+A phone-friendly web app for bankers to find and prospect federal contractors.
+It pulls every public prime contract and subcontract from [USAspending.gov](https://www.usaspending.gov),
+rolls them up to the parent company, and shows them as a sortable list and a map, with each
+company's federal dollars by fiscal year (prime vs. sub), locations, agencies, NAICS codes,
+executives and SAM.gov registration contacts.
+
+Prototype states: **DC, MD, VA**. Planned: ME through FL plus PA, DC, WV, AL and TX.
+
+## How it works
+
+```
+USAspending bulk download ──► pipeline/download.py   one zip per state per fiscal year (FY2001 → today)
+                         ──► pipeline/load.py       streams each zip into per-file totals (SQLite)
+                         ──► pipeline/rollup.py     recipients → parent companies, HQ + other locations
+SAM.gov entity API       ──► pipeline/sam.py        website, registration, points of contact
+                              app/server.py          JSON API + the single-page app in app/static/
+```
+
+* **Federal $** for a company = prime contract obligations + subcontract dollars reported to it, per
+  fiscal year (Oct–Sep). It is federal revenue only, not total revenue.
+* **Area totals** count prime dollars only, because subcontract dollars are already inside the prime's total.
+* **Subcontracts** start in FY2010 and are self-reported by primes. Reports bigger than their prime award, and
+  exact duplicates, are dropped.
+* **Parent company** comes from USAspending's parent UEI. The HQ is the parent's registered address; when the
+  parent has no contracts in the loaded states, the company's largest location is used and marked "HQ inferred".
+* **Size bands** use the best of the last three complete fiscal years. The default view hides $2B+ companies.
+* **Refresh:** weekly. The two newest fiscal years are re-downloaded each time; older years are loaded once.
+* **SAM.gov** personal API keys allow 10 requests/day (1,000 with a SAM.gov role). Each request looks up 10
+  companies; the app spends the daily budget on the largest target-size companies and keeps 2 for on-demand lookups.
+
+## Hosting on Render
+
+`render.yaml` defines one Starter web service ($7/month) with a 5 GB disk ($0.25/GB/month) at `/var/data`.
+On Render: **New → Blueprint**, pick this repo, then fill in:
+
+| Variable | What to enter |
+|---|---|
+| `APP_ACCESS_CODE` | The password for opening the app |
+| `SAM_API_KEY` | Your SAM.gov Public API Key (sam.gov → profile → Public API Key) |
+
+The first start downloads everything (several hours for all years); the app fills in as files arrive, newest
+years first. To add states later, change `GOVCON_STATES` in Render's Environment tab (e.g. `DC,MD,VA,PA,DE`).
+
+## Running locally
+
+```bash
+pip install -r requirements.txt
+GOVCON_STATES=DC GOVCON_FIRST_FY=2024 python -m pipeline.run     # small sample
+uvicorn app.server:app --reload                                   # http://localhost:8000
+python -m pytest -q tests
+```
+
+Useful settings: `GOVCON_DATA_DIR` (default `./data`), `GOVCON_FIRST_FY` (default 2001),
+`GOVCON_AUTO_REFRESH=0` to stop the server from refreshing on its own, `GOVCON_KEEP_ZIPS=1` to keep raw downloads.

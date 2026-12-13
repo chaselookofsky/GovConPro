@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b1f3a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="GovConPro">
+<title>GovConPro</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/static/icon-192.png">
+<link rel="stylesheet" href="/static/vendor/leaflet.css">
+<link rel="stylesheet" href="/static/vendor/MarkerCluster.css">
+<link rel="stylesheet" href="/static/vendor/MarkerCluster.Default.css">
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#/list"><img src="/static/icon.svg" alt=""><span>GovCon<b>Pro</b></span></a>
+  <nav class="views">
+    <a href="#/list" data-view="list">List</a>
+    <a href="#/map" data-view="map">Map</a>
+  </nav>
+  <button class="icon-btn" id="infoBtn" title="About the data" aria-label="About the data">i</button>
+</header>
+
+<section class="toolbar" id="toolbar">
+  <div class="search">
+    <input id="q" type="search" placeholder="Search company, city, NAICS or UEI" autocomplete="off">
+  </div>
+  <button class="btn ghost" id="filterBtn">Filters <span id="filterCount" class="count"></span></button>
+  <select id="sort" aria-label="Sort by">
+    <option value="rev_latest">Latest FY federal $</option>
+    <option value="growth">Growth vs prior FY</option>
+    <option value="rev_peak">Peak year $</option>
+    <option value="total">All-years total $</option>
+    <option value="sub_latest">Latest FY sub $</option>
+    <option value="locations">Most locations</option>
+    <option value="name">Name A–Z</option>
+  </select>
+</section>
+
+<aside class="sheet" id="filters" hidden>
+  <div class="sheet-inner">
+    <div class="sheet-head"><h3>Filters</h3><button class="btn ghost" id="closeFilters">Done</button></div>
+    <h4>HQ state</h4>
+    <div class="chips" id="stateChips"></div>
+    <h4>Size (best of last 3 fiscal years)</h4>
+    <div class="chips" id="bandChips"></div>
+    <h4>Certifications</h4>
+    <div class="chips" id="flagChips"></div>
+    <h4>Activity</h4>
+    <label class="check"><input type="checkbox" id="active"> Won federal work in the last 2 fiscal years</label>
+    <h4>NAICS code starts with</h4>
+    <input id="naics" type="text" inputmode="numeric" placeholder="e.g. 5415 (computer services)">
+    <div class="sheet-foot"><button class="btn ghost" id="resetFilters">Reset</button><button class="btn primary" id="applyFilters">Show results</button></div>
+  </div>
+</aside>
+
+<main id="main">
+  <section id="listView" class="view">
+    <div class="summary" id="summary"></div>
+    <div id="results" class="results"></div>
+    <div class="more"><button class="btn ghost" id="moreBtn" hidden>Load more</button></div>
+  </section>
+  <section id="mapView" class="view" hidden>
+    <div id="map"></div>
+    <div class="map-bar">
+      <span id="mapCount"></span>
+      <button class="btn primary small" id="areaBtn">List these companies</button>
+    </div>
+  </section>
+  <section id="detailView" class="view" hidden></section>
+</main>
+
+<div class="status" id="statusBar" hidden></div>
+<dialog id="infoDlg"></dialog>
+
+<script src="/static/vendor/leaflet.js"></script>
+<script src="/static/vendor/leaflet.markercluster.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>
