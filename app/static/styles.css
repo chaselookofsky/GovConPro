@@ -143,6 +143,11 @@ dialog h2 { margin-top: 0; }
 .me-btn { width: 32px; height: 32px; border-radius: 50%; border: 0; background: var(--gold); color: var(--navy);
   font-weight: 800; font-size: 12.5px; cursor: pointer; flex: none; }
 .views { margin-left: auto; }
+.seg { display: flex; flex: 1 1 100%; background: #e6ebf3; border-radius: 10px; padding: 3px; }
+.seg a { flex: 1; text-align: center; padding: 7px 0; border-radius: 8px; text-decoration: none; color: var(--muted);
+  font-weight: 650; font-size: 14px; }
+.seg a.on { background: #fff; color: var(--navy); box-shadow: 0 1px 3px rgba(11,31,58,.15); }
+@media (min-width: 760px) { .seg { flex: 0 0 200px; order: -1; } }
 .btn.on { background: #e8f1fd; border-color: #2a7de1; color: #1a5fb4; }
 .btn.danger { color: var(--bad); }
 .btn.primary.danger, dialog .btn.danger { background: var(--bad); border-color: var(--bad); color: #fff; }
