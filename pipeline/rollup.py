@@ -1,9 +1,14 @@
-"""Roll recipients (individual UEIs) up to parent companies and build the tables the app reads."""
+"""Roll recipients (individual UEIs) up to parent companies and build the tables the app reads.
+
+Written to run in a small amount of memory: the heavy grouping happens inside SQLite, and
+companies are built one at a time from a sorted stream instead of loading every recipient
+into Python at once. (The first version peaked near 900 MB on full DC/MD/VA history.)
+"""
+import csv
 import logging
 import re
-from collections import defaultdict
-
-import zipcodes
+from itertools import groupby
+from pathlib import Path
 
 from . import config, db
 
@@ -11,20 +16,21 @@ log = logging.getLogger("rollup")
 
 PLACEHOLDER = re.compile(r"MISCELLANEOUS|UNDISCLOSED|REDACTED DUE TO PII|MULTIPLE RECIPIENTS", re.I)
 FLAGS = ("small", "woman", "veteran", "sdvosb", "c8a", "hubzone", "minority")
+BATCH = 2000
 
-_zip_cache = {}
+# ZIP code -> (lat, lon) centroids, from the MIT-licensed `zipcodes` package (exported to a small CSV
+# so the server doesn't hold that package's 60 MB dataset in memory).
+_ZIPS = None
 
 
 def geocode_zip(z):
-    if not z:
-        return None, None
-    if z not in _zip_cache:
-        try:
-            m = zipcodes.matching(z)
-            _zip_cache[z] = (float(m[0]["lat"]), float(m[0]["long"])) if m else (None, None)
-        except Exception:
-            _zip_cache[z] = (None, None)
-    return _zip_cache[z]
+    global _ZIPS
+    if _ZIPS is None:
+        _ZIPS = {}
+        with open(Path(__file__).with_name("zip_centroids.csv"), newline="") as f:
+            for row in csv.DictReader(f):
+                _ZIPS[row["zip"]] = (float(row["lat"]), float(row["lon"]))
+    return _ZIPS.get(z or "", (None, None))
 
 
 def size_band(v):
@@ -41,119 +47,128 @@ def size_band(v):
     return "Under $1M"
 
 
+def _is_placeholder(name):
+    return 1 if PLACEHOLDER.search(name or "") else 0
+
+
+COMPANY_COLS = ["id", "name", "hq_uei", "hq_inferred", "address", "city", "state", "zip", "county", "lat", "lon",
+                "total_prime", "total_sub", "latest_fy", "rev_latest", "prime_latest", "sub_latest", "rev_prior",
+                "rev_peak", "first_fy", "last_fy", "n_locations", *FLAGS, "top_naics", "top_agency", "size_band"]
+
+
 def rebuild(con):
     latest_fy = config.current_fy() - 1  # most recent complete fiscal year
-    rec = {r["uei"]: dict(r) for r in con.execute("SELECT * FROM recipients")}
+    con.create_function("is_placeholder", 1, _is_placeholder, deterministic=True)
+    con.execute("PRAGMA temp_store=FILE")  # big sorts spill to disk, not RAM
+    con.execute("PRAGMA cache_size=-16000")  # ~16 MB page cache
 
-    prime = defaultdict(lambda: defaultdict(float))
-    sub = defaultdict(lambda: defaultdict(float))
-    for r in con.execute("SELECT uei, fy, SUM(amount) a FROM agg_prime GROUP BY uei, fy"):
-        prime[r["uei"]][r["fy"]] = r["a"]
-    for r in con.execute("SELECT uei, fy, SUM(amount) a FROM agg_sub GROUP BY uei, fy"):
-        sub[r["uei"]][r["fy"]] = r["a"]
-
-    # Map every recipient to its company (its parent, or itself)
-    members = defaultdict(list)
-    for uei in set(prime) | set(sub):
-        info = rec.get(uei)
-        if not info or PLACEHOLDER.search(info["name"] or ""):
-            continue
-        cid = info["parent_uei"] or uei
-        if PLACEHOLDER.search(info["parent_name"] or ""):
-            cid = uei
-        members[cid].append(uei)
-
-    companies, cfy, locs = [], [], []
-    company_of = {}
-    for cid, uids in members.items():
-        by_fy = defaultdict(lambda: [0.0, 0.0])
-        loc_rows = []
-        for u in uids:
-            company_of[u] = cid
-            p_tot = sum(prime[u].values())
-            s_tot = sum(sub[u].values())
-            for fy, a in prime[u].items():
-                by_fy[fy][0] += a
-            for fy, a in sub[u].items():
-                by_fy[fy][1] += a
-            loc_rows.append((u, p_tot, s_tot))
-        if cid in rec:
-            hq, inferred = cid, 0
-        else:
-            hq, inferred = max(loc_rows, key=lambda x: x[1] + x[2])[0], 1
-        h = rec[hq]
-        newest = max((rec[u] for u in uids), key=lambda r: r["last_date"] or "")
-        name = newest["parent_name"] if cid not in rec else (rec[cid]["name"] or newest["parent_name"])
-        lat, lon = geocode_zip(h["zip"])
-        fys = sorted(fy for fy, v in by_fy.items() if v[0] or v[1])
-        rev = lambda fy: sum(by_fy[fy]) if fy in by_fy else 0.0
-        peak3 = max(rev(latest_fy), rev(latest_fy - 1), rev(latest_fy - 2))
-        flags = {f: max(rec[u][f] or 0 for u in uids) for f in FLAGS}
-        flags["small"] = h["small"] or 0
-        companies.append({
-            "id": cid, "name": name, "hq_uei": hq, "hq_inferred": inferred,
-            "address": h["address"], "city": h["city"], "state": h["state"], "zip": h["zip"], "county": h["county"],
-            "lat": lat, "lon": lon,
-            "total_prime": sum(v[0] for v in by_fy.values()), "total_sub": sum(v[1] for v in by_fy.values()),
-            "latest_fy": latest_fy, "rev_latest": rev(latest_fy),
-            "prime_latest": by_fy[latest_fy][0] if latest_fy in by_fy else 0.0,
-            "sub_latest": by_fy[latest_fy][1] if latest_fy in by_fy else 0.0,
-            "rev_prior": rev(latest_fy - 1), "rev_peak": max((sum(v) for v in by_fy.values()), default=0.0),
-            "first_fy": fys[0] if fys else None, "last_fy": fys[-1] if fys else None, "n_locations": len(uids),
-            **flags, "top_naics": "", "top_agency": "", "size_band": size_band(peak3),
-        })
-        for fy, (p, s) in by_fy.items():
-            cfy.append((cid, fy, p, s))
-        for u, p, s in loc_rows:
-            r = rec[u]
-            la, lo = geocode_zip(r["zip"])
-            locs.append((cid, u, r["name"], r["address"], r["city"], r["state"], r["zip"], la, lo, p, s, int(u == hq)))
-
-    def top_by_company(sql, cols):
-        agg = defaultdict(float)
-        for row in con.execute(sql):
-            cid = company_of.get(row[0])
-            if cid:
-                agg[(cid,) + tuple(row[1:cols])] += row[cols]
-        return agg
-
-    naics = top_by_company("SELECT uei, naics, MAX(descr), SUM(amount) FROM agg_naics GROUP BY uei, naics", 3)
-    agencies = top_by_company("SELECT uei, agency, SUM(amount) FROM agg_agency GROUP BY uei, agency", 2)
-    primes = top_by_company("SELECT uei, prime_name, SUM(amount) FROM agg_subprime GROUP BY uei, prime_name", 2)
-
-    def keep_top(agg, n):
-        per = defaultdict(list)
-        for k, a in agg.items():
-            per[k[0]].append(k[1:] + (a,))
-        out = []
-        for cid, rows in per.items():
-            rows.sort(key=lambda x: -x[-1])
-            out += [(cid,) + r for r in rows[:n] if r[-1] > 0]
-        return out
-
-    naics_rows = keep_top(naics, 8)
-    agency_rows = keep_top(agencies, 8)
-    prime_rows = keep_top(primes, 8)
-    top_n = {r[0]: f"{r[1]} {r[2]}" for r in reversed(naics_rows)}
-    top_a = {r[0]: r[1] for r in reversed(agency_rows)}
-    for c in companies:
-        c["top_naics"] = top_n.get(c["id"], "")
-        c["top_agency"] = top_a.get(c["id"], "")
+    # 1. Each recipient's company (its parent, or itself) and all-years totals, in a temp table.
+    con.executescript("""
+        DROP TABLE IF EXISTS temp.ufy;
+        CREATE TEMP TABLE ufy AS
+            SELECT uei, fy, SUM(amount) prime, 0.0 sub FROM agg_prime GROUP BY uei, fy;
+        INSERT INTO temp.ufy SELECT uei, fy, 0.0, SUM(amount) FROM agg_sub GROUP BY uei, fy;
+        DROP TABLE IF EXISTS temp.rt;
+        CREATE TEMP TABLE rt (uei TEXT PRIMARY KEY, cid TEXT, p REAL, s REAL);
+        INSERT INTO temp.rt
+            SELECT t.uei,
+                   CASE WHEN COALESCE(r.parent_uei, '') = '' OR is_placeholder(r.parent_name) THEN t.uei ELSE r.parent_uei END,
+                   t.p, t.s
+            FROM (SELECT uei, SUM(prime) p, SUM(sub) s FROM temp.ufy GROUP BY uei) t
+            JOIN recipients r ON r.uei = t.uei
+            WHERE NOT is_placeholder(r.name);
+        CREATE INDEX temp.ix_rt_cid ON rt(cid);
+    """)
 
     with con:
         for t in ("companies", "company_fy", "company_locations", "company_naics", "company_agencies", "company_primes"):
             con.execute(f"DELETE FROM {t}")
-        cols = list(companies[0].keys()) if companies else []
-        con.executemany(f"INSERT INTO companies ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
-                        ([c[k] for k in cols] for c in companies))
-        con.executemany("INSERT INTO company_fy VALUES (?,?,?,?)", cfy)
-        con.executemany("INSERT INTO company_locations VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", locs)
-        con.executemany("INSERT INTO company_naics VALUES (?,?,?,?)", naics_rows)
-        con.executemany("INSERT INTO company_agencies VALUES (?,?,?)", agency_rows)
-        con.executemany("INSERT INTO company_primes VALUES (?,?,?)", prime_rows)
+
+        # 2. Company dollars by fiscal year.
+        con.execute("""INSERT INTO company_fy
+                       SELECT rt.cid, u.fy, SUM(u.prime), SUM(u.sub) FROM temp.ufy u JOIN temp.rt ON rt.uei = u.uei
+                       GROUP BY rt.cid, u.fy""")
+
+        # 3. Top NAICS codes, agencies and prime partners per company (top 8 each), ranked inside SQLite.
+        for table, src, key_cols, key_sel in (
+                ("company_naics", "agg_naics", "naics, descr", "a.naics, MAX(a.descr)"),
+                ("company_agencies", "agg_agency", "agency", "a.agency"),
+                ("company_primes", "agg_subprime", "prime_name", "a.prime_name")):
+            group = key_cols.split(",")[0]
+            con.execute(f"""
+                INSERT INTO {table}
+                SELECT cid, {key_cols}, amount FROM (
+                    SELECT rt.cid cid, {key_sel.replace('MAX(a.descr)', 'MAX(a.descr) descr')}, SUM(a.amount) amount,
+                           ROW_NUMBER() OVER (PARTITION BY rt.cid ORDER BY SUM(a.amount) DESC) rn
+                    FROM {src} a JOIN temp.rt ON rt.uei = a.uei
+                    GROUP BY rt.cid, a.{group})
+                WHERE rn <= 8 AND amount > 0""")
+
+        # 4. Companies and their locations, built one company at a time from a stream sorted by company.
+        read = con.cursor()
+        read.execute("""SELECT rt.cid, rt.uei, rt.p, rt.s, r.* FROM temp.rt JOIN recipients r ON r.uei = rt.uei
+                        ORDER BY rt.cid""")
+        fy_cur = con.cursor()
+        companies, locs, n = [], [], 0
+        for cid, grp in groupby(read, key=lambda row: row[0]):
+            members = [dict(r) for r in grp]
+            ueis = {m["uei"] for m in members}
+            if cid in ueis:
+                hq, inferred = next(m for m in members if m["uei"] == cid), 0
+            else:
+                parent = con.execute("SELECT * FROM recipients WHERE uei=?", (cid,)).fetchone()
+                if parent:
+                    hq, inferred = dict(parent), 0
+                else:
+                    hq, inferred = max(members, key=lambda m: m["p"] + m["s"]), 1
+            newest = max(members, key=lambda m: m["last_date"] or "")
+            name = (hq["name"] or newest["parent_name"]) if not inferred else newest["parent_name"]
+            years = {fy: (p, s) for fy, p, s in fy_cur.execute("SELECT fy, prime, sub FROM company_fy WHERE id=?", (cid,))}
+            rev = lambda fy: sum(years[fy]) if fy in years else 0.0
+            fys = sorted(fy for fy, (p, s) in years.items() if p or s)
+            flags = {f: max(m[f] or 0 for m in members) for f in FLAGS}
+            flags["small"] = hq["small"] or 0
+            lat, lon = geocode_zip(hq["zip"])
+            companies.append({
+                "id": cid, "name": name, "hq_uei": hq["uei"], "hq_inferred": inferred,
+                "address": hq["address"], "city": hq["city"], "state": hq["state"], "zip": hq["zip"], "county": hq["county"],
+                "lat": lat, "lon": lon,
+                "total_prime": sum(p for p, _ in years.values()), "total_sub": sum(s for _, s in years.values()),
+                "latest_fy": latest_fy, "rev_latest": rev(latest_fy),
+                "prime_latest": years.get(latest_fy, (0.0, 0.0))[0], "sub_latest": years.get(latest_fy, (0.0, 0.0))[1],
+                "rev_prior": rev(latest_fy - 1), "rev_peak": max((p + s for p, s in years.values()), default=0.0),
+                "first_fy": fys[0] if fys else None, "last_fy": fys[-1] if fys else None, "n_locations": len(members),
+                **flags, "top_naics": "", "top_agency": "",
+                "size_band": size_band(max(rev(latest_fy), rev(latest_fy - 1), rev(latest_fy - 2))),
+            })
+            for m in members:
+                la, lo = geocode_zip(m["zip"])
+                locs.append((cid, m["uei"], m["name"], m["address"], m["city"], m["state"], m["zip"], la, lo,
+                             m["p"], m["s"], int(m["uei"] == hq["uei"])))
+            if len(companies) >= BATCH:
+                n += _flush(con, companies, locs)
+        n += _flush(con, companies, locs)
+
+        # 5. Headline NAICS and agency for the list view.
+        con.execute("""UPDATE companies SET
+            top_naics = COALESCE((SELECT naics || ' ' || descr FROM company_naics n WHERE n.id = companies.id
+                                  ORDER BY amount DESC LIMIT 1), ''),
+            top_agency = COALESCE((SELECT agency FROM company_agencies a WHERE a.id = companies.id
+                                   ORDER BY amount DESC LIMIT 1), '')""")
+    con.executescript("DROP TABLE IF EXISTS temp.ufy; DROP TABLE IF EXISTS temp.rt;")
     db.set_meta(con, "latest_fy", latest_fy)
-    log.info("rebuilt %d companies from %d recipients", len(companies), len(company_of))
-    return len(companies)
+    log.info("rebuilt %d companies", n)
+    return n
+
+
+def _flush(con, companies, locs):
+    n = len(companies)
+    con.executemany(f"INSERT INTO companies ({','.join(COMPANY_COLS)}) VALUES ({','.join('?' * len(COMPANY_COLS))})",
+                    ([c[k] for k in COMPANY_COLS] for c in companies))
+    con.executemany("INSERT INTO company_locations VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", locs)
+    companies.clear()
+    locs.clear()
+    return n
 
 
 if __name__ == "__main__":

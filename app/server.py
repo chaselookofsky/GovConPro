@@ -36,6 +36,7 @@ TILE_ATTR = os.environ.get("MAP_TILE_ATTRIBUTION",
 @asynccontextmanager
 async def lifespan(_app):
     db.connect().close()
+    run.clear_stale()
     if AUTO_REFRESH:
         threading.Thread(target=_scheduler, daemon=True).start()
     yield
@@ -90,7 +91,7 @@ async def login(req: Request):
 @app.get("/api/health")
 def health():
     n = con().execute("SELECT COUNT(*) FROM companies").fetchone()[0]
-    return {"ok": True, "companies": n, "refresh": run.status["stage"]}
+    return {"ok": True, "companies": n, "refresh": run.current_status(con())["stage"]}
 
 
 @app.get("/api/meta")
@@ -103,7 +104,7 @@ def meta():
         "latest_fy": int(db.get_meta(c, "latest_fy", config.current_fy() - 1)),
         "companies": c.execute("SELECT COUNT(*) FROM companies").fetchone()[0],
         "last_refresh": db.get_meta(c, "last_refresh"),
-        "refresh": run.status,
+        "refresh": run.current_status(c),
         "statuses": [{"key": k, "label": v, "note_required": k in crm.NOTE_REQUIRED,
                       "owner_required": k in crm.OWNER_REQUIRED} for k, v in crm.STATUSES.items()],
         "tiles": {"url": TILE_URL, "attribution": TILE_ATTR},
@@ -446,9 +447,8 @@ def list_remove(lid: int, cid: str):
 
 @app.post("/api/admin/refresh")
 def admin_refresh():
-    if run.status["running"]:
-        return {"started": False, "status": run.status}
-    threading.Thread(target=run.refresh, daemon=True).start()
+    if not run.start_background():
+        return {"started": False, "status": run.current_status(con())}
     return {"started": True}
 
 
@@ -461,11 +461,10 @@ def _scheduler():
             c = db.connect()
             last = db.get_meta(c, "last_refresh")
             due = not last or datetime.fromisoformat(last) < datetime.now(timezone.utc) - timedelta(days=REFRESH_DAYS)
-            if due and not run.status["running"]:
-                log.info("starting scheduled refresh")
-                run.refresh()
+            if due and run.start_background():
+                log.info("started scheduled refresh in a separate process")
             today = datetime.now().date()
-            if last_sam_day != today and not run.status["running"]:
+            if last_sam_day != today and not run.is_running():
                 sam.enrich(c)
                 last_sam_day = today
             c.close()
