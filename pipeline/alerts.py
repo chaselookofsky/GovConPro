@@ -19,7 +19,7 @@ from datetime import date, datetime, timedelta, timezone
 from . import config, db
 
 log = logging.getLogger("alerts")
-FIRST_LOOKBACK_DAYS = 14   # when a company is first assigned, show what changed in the last two weeks
+FIRST_LOOKBACK_DAYS = 90   # when a company is first assigned, show what changed in the last 3 months
 OVERLAP_DAYS = 3           # re-ask a few days back each time: USAspending posts some records late
 SUB_LOOKBACK_DAYS = 60     # subawards are searched by their own date, which is often reported late
 KEEP_DAYS = 400

@@ -35,7 +35,7 @@ def env(tmp_path, monkeypatch):
     con.commit()
     responses = {"prime": [prime("CONT_AWD_A1_97", "0", 500000), prime("CONT_AWD_A2_97", "P00003", 20000),
                            prime("CONT_AWD_A3_97", "P00001", -75000)],
-                 "sub": [sub("S-1", 120000, "2026-12-08"), sub("S-OLD", 99000, "2026-10-01")]}
+                 "sub": [sub("S-1", 120000, "2026-12-08"), sub("S-OLD", 99000, "2026-09-01")]}
     calls = []
 
     def fake_post(path, body, tries=3):
@@ -49,10 +49,11 @@ def env(tmp_path, monkeypatch):
 
 def test_check_and_dedupe(env):
     con, alerts, responses, calls = env
-    assert alerts.check_company(con, "PARENT000001", today=date(2026, 12, 15)) == 4  # old subcontract skipped
+    assert alerts.check_company(con, "PARENT000001", today=date(2026, 12, 15)) == 4  # subcontract from before Sep 16 skipped
     terms = calls[0][1]["filters"]["recipient_search_text"]
     assert terms == ["PARENT000001", "CHILD0000001"]
     assert calls[0][1]["filters"]["time_period"][0]["date_type"] == "last_modified_date"
+    assert calls[0][1]["filters"]["time_period"][0]["start_date"] == "2026-09-16"  # first check: 3 months back
     kinds = {r["kind"] for r in con.execute("SELECT kind FROM alerts")}
     assert kinds == {"new award", "modification", "deobligation", "subcontract"}
     # same data again: nothing new

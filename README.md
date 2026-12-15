@@ -89,5 +89,5 @@ Useful settings: `GOVCON_DATA_DIR` (default `./data`), `GOVCON_FIRST_FY` (defaul
 Every company with an account owner is checked against USAspending once a day (`pipeline/alerts.py`, run as its
 own process after 11:00 UTC). New prime contract actions are found by the date the record last changed, so Defense
 Department actions, which USAspending publishes about 90 days after signing, show up the day they appear.
-Subcontracts are found by subaward date. A company is checked right away when it is first assigned. Each banker sees
+Subcontracts are found by subaward date. A company is checked right away when it is first assigned, going back 3 months. Each banker sees
 their own updates under the bell icon; "Show" ($25K+ by default) is remembered on each device.
