@@ -122,4 +122,6 @@ def test_api(env, monkeypatch):
         d = c.get("/api/companies/PARENT00001").json()
         assert len(d["locations"]) == 2 and d["years"][0]["fy"] == 2025
         assert "ACME HOLDINGS INC" in c.get("/api/export.csv").text
-        assert len(c.get("/api/map").json()) == 3
+        m = c.get("/api/map").json()
+        assert m["total"] == 3 and len(m["points"]) == 3
+        assert c.get("/api/map?view=0,-80,1,-79").json()["total"] == 0

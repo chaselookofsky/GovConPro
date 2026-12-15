@@ -66,6 +66,15 @@ CREATE TABLE IF NOT EXISTS lists (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEX
 CREATE TABLE IF NOT EXISTS list_items (list_id INTEGER, company_id TEXT, added_at TEXT, added_by INTEGER,
     PRIMARY KEY (list_id, company_id));
 CREATE INDEX IF NOT EXISTS ix_list_items_company ON list_items(company_id);
+
+-- Contract-update alerts for companies with an account owner (see pipeline/alerts.py).
+CREATE TABLE IF NOT EXISTS alerts (id INTEGER PRIMARY KEY AUTOINCREMENT, company_id TEXT, kind TEXT, ukey TEXT UNIQUE,
+    award_id TEXT, mod TEXT, action_date TEXT, amount REAL, agency TEXT, description TEXT, recipient_name TEXT,
+    prime_name TEXT, award_key TEXT, found_at TEXT);
+CREATE INDEX IF NOT EXISTS ix_alerts_company ON alerts(company_id);
+CREATE INDEX IF NOT EXISTS ix_alerts_found ON alerts(found_at);
+CREATE TABLE IF NOT EXISTS alert_reads (banker_id INTEGER, alert_id INTEGER, PRIMARY KEY (banker_id, alert_id));
+CREATE TABLE IF NOT EXISTS alert_watch (company_id TEXT PRIMARY KEY, since TEXT, checked_at TEXT);
 """
 
 
