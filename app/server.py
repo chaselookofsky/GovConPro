@@ -104,6 +104,10 @@ def meta():
         "loaded": {r["state"]: {"first_fy": r["a"], "last_fy": r["b"], "files": r["n"]} for r in files},
         "latest_fy": int(db.get_meta(c, "latest_fy", config.current_fy() - 1)),
         "companies": c.execute("SELECT COUNT(*) FROM companies").fetchone()[0],
+        # Organizations by HQ state, and how many fiscal-year files each state needs when fully loaded.
+        "by_state": {r[0] or "": r[1] for r in c.execute("SELECT state, COUNT(*) FROM companies GROUP BY state")},
+        "first_fy": config.FIRST_FY, "current_fy": config.current_fy(),
+        "files_per_state": config.current_fy() - config.FIRST_FY + 1,
         "last_refresh": db.get_meta(c, "last_refresh"),
         "refresh": run.current_status(c),
         "statuses": [{"key": k, "label": v, "note_required": k in crm.NOTE_REQUIRED,
