@@ -195,6 +195,7 @@
   };
 
   function refresh() {
+    if (!$('#coverage').hidden) coverage();
     saveF(); filterCount();
     if (location.hash.startsWith('#/map')) loadMap(); else if (!$('#listView').hidden) loadList(true);
   }
@@ -250,6 +251,44 @@
       ${t > 0 ? `<div class="split" title="Prime ${money(p)} · Sub ${money(s)}"><i class="p" style="width:${(p / t) * 100}%"></i><i class="s" style="width:${(s / t) * 100}%"></i></div>` : ''}
       <div class="meta">${statusTag(r.status, mode.kind === 'mine' ? '' : r.owner_name)}<span class="tag gold">${esc(r.size_band)}</span>${tags}${inactive}<span class="naics">${esc(title(r.top_naics))}</span></div>
     </a>`;
+  }
+
+  /* ---------- coverage metrics on the Search tab ---------- */
+  const STATE_NAMES = {ME: 'Maine', NH: 'New Hampshire', VT: 'Vermont', MA: 'Massachusetts', RI: 'Rhode Island', CT: 'Connecticut',
+    NY: 'New York', NJ: 'New Jersey', PA: 'Pennsylvania', DE: 'Delaware', MD: 'Maryland', DC: 'District of Columbia', VA: 'Virginia',
+    WV: 'West Virginia', NC: 'North Carolina', SC: 'South Carolina', GA: 'Georgia', FL: 'Florida', AL: 'Alabama', TX: 'Texas'};
+  let coverageOpen = false;
+  function coverage() {
+    const el = $('#coverage');
+    if (!meta) { el.innerHTML = ''; return; }
+    const states = meta.states || [], need = meta.files_per_state || 1, by = meta.by_state || {};
+    const pct = (st) => Math.min(100, Math.round(((meta.loaded?.[st]?.files || 0) / need) * 100));
+    const done = states.filter((st) => pct(st) >= 100).length;
+    const outside = Object.entries(by).filter(([st]) => !states.includes(st)).reduce((a, [, n]) => a + n, 0);
+    const status = done === states.length ? `FY${meta.first_fy}–FY${meta.current_fy} loaded`
+      : `${done} of ${states.length} states fully loaded · ${Math.round(states.reduce((a, st) => a + pct(st), 0) / states.length)}% overall`;
+    const tiles = REGIONS.map(([name, sts]) => [name, sts.filter((x) => states.includes(x))]).filter(([, sts]) => sts.length).map(([name, sts]) =>
+      `<div class="cv-region"><h4>${esc(name)}</h4><div class="cv-tiles">${sts.map((st) => {
+        const p = pct(st), l = meta.loaded?.[st];
+        const sub = p >= 100 ? `FY${l.first_fy}–${l.last_fy}` : p > 0 ? `Loading · ${p}%` : 'Waiting to load';
+        return `<button type="button" class="cv-tile ${p >= 100 ? '' : 'partial'} ${F.states.length === 1 && F.states[0] === st ? 'on' : ''}" data-st="${st}" title="${esc(STATE_NAMES[st] || st)}: show only companies headquartered here">
+          <b>${st}</b><span class="n">${(by[st] || 0).toLocaleString()}</span><span class="s">${sub}</span>
+          ${p < 100 ? `<i class="bar"><i style="width:${p}%"></i></i>` : ''}</button>`;
+      }).join('')}</div></div>`).join('');
+    el.innerHTML = `<button type="button" class="cv-head" id="cvToggle" aria-expanded="${coverageOpen}">
+        <span class="cv-stat"><b>${(meta.companies || 0).toLocaleString()}</b> organizations tracked</span>
+        <span class="cv-stat"><b>${states.length}</b> states${states.length <= 4 ? ` (${states.join(', ')})` : ''}</span>
+        <span class="cv-status">${esc(status)}</span><span class="cv-caret">${coverageOpen ? 'Hide states ▴' : 'States ▾'}</span></button>
+      <div class="cv-body" ${coverageOpen ? '' : 'hidden'}>${tiles}
+        <p class="note">Counts are organizations headquartered in each state, after rolling subsidiaries up to their parent company.
+        ${outside ? `${outside.toLocaleString()} more have their HQ outside these states but work here. ` : ''}Tap a state to search only its companies; tap it again to clear.</p></div>`;
+    $('#cvToggle').onclick = () => { coverageOpen = !coverageOpen; coverage(); if (!$('#mapView').hidden) sizeMap(); };
+    el.querySelector('.cv-body').onclick = (e) => {
+      const t = e.target.closest('.cv-tile'); if (!t) return;
+      const st = t.dataset.st;
+      F.states = F.states.length === 1 && F.states[0] === st ? [] : [st];
+      coverage(); refresh();
+    };
   }
 
   function pageHead() {
@@ -962,7 +1001,7 @@
   async function loadMeta() {
     try { meta = await api('/api/meta'); showStatus(); } catch {}
   }
-  setInterval(async () => { const was = meta?.refresh?.running; await loadMeta(); if (was && !meta?.refresh?.running) refresh(); }, 30000);
+  setInterval(async () => { const was = meta?.refresh?.running; await loadMeta(); if (!$('#coverage').hidden) coverage(); if (was && !meta?.refresh?.running) refresh(); }, 30000);
 
   /* ---------- routing ---------- */
   async function route() {
@@ -982,6 +1021,8 @@
     $('#listsView').hidden = !(view === 'lists' && !arg);
     $('#detailView').hidden = view !== 'company';
     $('#alertsView').hidden = view !== 'alerts';
+    $('#coverage').hidden = !(view === 'list' || view === 'map');
+    if (!$('#coverage').hidden) coverage();
     $('#bellBtn').classList.toggle('on', view === 'alerts');
     $('#toolbar').hidden = view === 'company' || view === 'alerts' || (view === 'lists' && !arg);
     $('#nearBtn').hidden = false;

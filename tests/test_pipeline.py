@@ -122,6 +122,9 @@ def test_api(env, monkeypatch):
         d = c.get("/api/companies/PARENT00001").json()
         assert len(d["locations"]) == 2 and d["years"][0]["fy"] == 2025
         assert "ACME HOLDINGS INC" in c.get("/api/export.csv").text
+        meta = c.get("/api/meta").json()
+        assert meta["companies"] == 3 and meta["by_state"] == {"VA": 2, "MD": 1}
+        assert meta["loaded"]["VA"]["files"] == 1 and meta["files_per_state"] >= 1
         m = c.get("/api/map").json()
         assert m["total"] == 3 and len(m["points"]) == 3
         assert c.get("/api/map?view=0,-80,1,-79").json()["total"] == 0
