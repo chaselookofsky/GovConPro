@@ -7,10 +7,9 @@ DATA_DIR = Path(os.environ.get("GOVCON_DATA_DIR", Path(__file__).resolve().paren
 RAW_DIR = DATA_DIR / "raw"
 DB_FILE = Path(os.environ.get("GOVCON_DB_FILE", DATA_DIR / "govcon.sqlite"))
 
-# States to load. Prototype starts with DC, MD and VA; the full list is:
-# ME NH VT MA RI CT NY NJ PA DE MD DC VA WV NC SC GA FL AL TX
+# States to load: the East Coast from Maine to Florida, plus DC, PA, WV, AL and TX.
 ALL_STATES = "ME NH VT MA RI CT NY NJ PA DE MD DC VA WV NC SC GA FL AL TX".split()
-STATES = [s.strip().upper() for s in os.environ.get("GOVCON_STATES", "DC,MD,VA").split(",") if s.strip()]
+STATES = [s.strip().upper() for s in os.environ.get("GOVCON_STATES", ",".join(ALL_STATES)).split(",") if s.strip()]
 
 # Prime contract data starts in FY2001 (2000-10-01). Subaward reporting starts around FY2010.
 FIRST_FY = int(os.environ.get("GOVCON_FIRST_FY", "2001"))

@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -22,6 +23,8 @@ IDLE = {"running": False, "stage": "idle", "started": None, "finished": None, "e
         "files_total": 0, "pid": None}
 status = dict(IDLE)
 _child = None
+REBUILD_EVERY = int(os.environ.get("GOVCON_REBUILD_MINUTES", "20")) * 60
+_last_rebuild = time.monotonic()
 
 
 def _save(con):
@@ -99,7 +102,11 @@ def refresh(workers=3, states=None, first_fy=None):
             with lock:
                 load.load_pending(con, delete_after=not KEEP_ZIPS)
                 status["files_done"] += 1
-                if status["files_done"] % 6 == 0:
+                # Rebuild companies soon after the first files, then every 20 minutes, so the app fills in
+                # progressively without spending most of a long first load re-grouping.
+                global _last_rebuild
+                if status["files_done"] == 3 or time.monotonic() - _last_rebuild > REBUILD_EVERY:
+                    _last_rebuild = time.monotonic()
                     status["stage"] = "updating companies"
                     _save(con)
                     rollup.rebuild(con)

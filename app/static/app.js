@@ -108,6 +108,32 @@
     el.innerHTML = items.map((x) => `<button type="button" class="chip ${selected.includes(x) ? 'on' : ''}" data-v="${esc(x)}">${esc(labelFn(x))}</button>`).join('');
     el.onclick = (e) => { const b = e.target.closest('.chip'); if (b) b.classList.toggle('on'); };
   }
+  // States grouped by region, each with a button that selects or clears the whole region.
+  const REGIONS = [['Capital region', ['DC', 'MD', 'VA']], ['Northeast', ['ME', 'NH', 'VT', 'MA', 'RI', 'CT', 'NY', 'NJ', 'PA', 'DE']],
+    ['Southeast', ['WV', 'NC', 'SC', 'GA', 'FL', 'AL']], ['Texas', ['TX']]];
+  function stateChipsHTML(selected) {
+    const have = meta?.states || [];
+    const groups = REGIONS.map(([n, sts]) => [n, sts.filter((x) => have.includes(x))]).filter(([, sts]) => sts.length);
+    const extra = have.filter((x) => !REGIONS.some(([, sts]) => sts.includes(x)));
+    if (extra.length) groups.push(['Other', extra]);
+    if (groups.length === 1) return groups[0][1].map((x) => `<button type="button" class="chip ${selected.includes(x) ? 'on' : ''}" data-v="${x}">${x}</button>`).join('');
+    return groups.map(([n, sts]) => `<div class="region"><button type="button" class="region-btn" data-states="${sts.join(',')}">${esc(n)}</button>
+      ${sts.map((x) => `<button type="button" class="chip ${selected.includes(x) ? 'on' : ''}" data-v="${x}">${x}</button>`).join('')}</div>`).join('');
+  }
+  function bindStateChips(el, after) {
+    el.onclick = (e) => {
+      const r = e.target.closest('.region-btn');
+      if (r) {
+        const chips = r.dataset.states.split(',').map((x) => el.querySelector(`.chip[data-v="${x}"]`));
+        const allOn = chips.every((c) => c.classList.contains('on'));
+        chips.forEach((c) => c.classList.toggle('on', !allOn));
+      } else {
+        const b = e.target.closest('.chip'); if (!b) return;
+        b.classList.toggle('on');
+      }
+      if (after) after();
+    };
+  }
   const picked = (el) => [...el.querySelectorAll('.chip.on')].map((b) => b.dataset.v);
   function ownerOptions(selected, {any = true} = {}) {
     return (any ? `<option value="">Anyone</option><option value="me">${me ? `Me (${esc(me.name)})` : 'Me'}</option><option value="none">No owner</option>` : '') +
@@ -127,7 +153,8 @@
       radiusHint();
     };
     radiusHint();
-    chipRow($('#stateChips'), meta?.states || [], F.states);
+    $('#stateChips').innerHTML = stateChipsHTML(F.states);
+    bindStateChips($('#stateChips'));
     chipRow($('#bandChips'), BANDS, F.bands);
     chipRow($('#flagChips'), Object.keys(FLAGS), F.flags, (k) => FLAGS[k]);
     $('#active').checked = F.active;
@@ -348,6 +375,7 @@
       return el;
     }});
     new Legend().addTo(map);
+    map.on('moveend', onMapMoved);
   }
   function sizeMap() {
     const el = $('#map');
@@ -355,23 +383,49 @@
     if (map) map.invalidateSize();
   }
   window.addEventListener('resize', () => { if (!$('#mapView').hidden) sizeMap(); });
-  async function loadMap() {
-    ensureMap();
-    sizeMap();
-    mapPts = await api(`/api/map?${params({bbox: ''}).replace(/&?bbox=[^&]*/, '')}`);
-    const pts = mapPts;
+  // The map loads only the companies in (a little beyond) the area on screen, and reloads as you pan
+  // or zoom. That keeps it fast with all 20 states loaded.
+  let mapReq = 0, mapTotal = 0, mapTimer;
+  function viewParam() {
+    const b = map.getBounds().pad(0.25);
+    return [b.getSouth(), b.getWest(), b.getNorth(), b.getEast()].map((x) => x.toFixed(4)).join(',');
+  }
+  async function fetchPoints(view) {
+    const id = ++mapReq;
+    const base = params({bbox: ''}).replace(/&?bbox=[^&]*/, '');
+    const d = await api(`/api/map?${base}${view ? `&view=${view}` : ''}`);
+    if (id !== mapReq) return false; // a newer request has replaced this one
+    mapPts = d.points; mapTotal = d.total;
     drawMarkers();
     drawHere();
     const within = here && F.radius ? ` within ${F.radius} mi` : '';
-    $('#mapCount').textContent = `${pts.length.toLocaleString()} HQs${within}`;
+    $('#mapCount').textContent = mapTotal > mapPts.length
+      ? `Largest ${mapPts.length.toLocaleString()} of ${mapTotal.toLocaleString()} HQs here · zoom in for all`
+      : `${mapTotal.toLocaleString()} HQs${within}`;
+    return true;
+  }
+  async function loadMap() {
+    ensureMap();
+    sizeMap();
     if (here && F.radius && !map._fitted) { map.setView([here.lat, here.lon], zoomFor(F.radius)); map._fitted = true; }
-    if (pts.length && !map._fitted) {
-      // Fit to the middle 96% of HQs so a few far-away addresses don't zoom the map out to the whole country.
-      const q = (arr, f) => arr[Math.min(arr.length - 1, Math.max(0, Math.floor(f * (arr.length - 1))))];
-      const la = pts.map((p) => p[2]).sort((a, b) => a - b), lo = pts.map((p) => p[3]).sort((a, b) => a - b);
-      map.fitBounds([[q(la, 0.02), q(lo, 0.02)], [q(la, 0.98), q(lo, 0.98)]], {padding: [10, 10], maxZoom: 11});
-      map._fitted = true;
+    if (!map._fitted) {
+      // First visit: load the largest companies anywhere, then fit to the middle 96% of them so a few
+      // far-away addresses don't zoom the map out to the whole country.
+      if (!(await fetchPoints(''))) return;
+      const pts = mapPts;
+      if (pts.length) {
+        const q = (arr, f) => arr[Math.min(arr.length - 1, Math.max(0, Math.floor(f * (arr.length - 1))))];
+        const la = pts.map((p) => p[2]).sort((a, b) => a - b), lo = pts.map((p) => p[3]).sort((a, b) => a - b);
+        map._fitted = true;
+        map.fitBounds([[q(la, 0.02), q(lo, 0.02)], [q(la, 0.98), q(lo, 0.98)]], {padding: [10, 10], maxZoom: 11});
+      }
+      return; // fitting moves the map, which loads that view
     }
+    await fetchPoints(viewParam());
+  }
+  function onMapMoved() {
+    clearTimeout(mapTimer);
+    mapTimer = setTimeout(() => { if (!$('#mapView').hidden && map._fitted) fetchPoints(viewParam()); }, 250);
   }
   let mapPts = [];
   function drawLegend() {
@@ -602,6 +656,7 @@
         <p class="note">FY${(meta?.latest_fy || 0) + 1} is year to date. Prime = contract obligations paid directly by agencies. Sub = subcontracts reported by prime contractors (from FY2010 on); these are self-reported and less reliable.</p>
       </div>
       ${samPanel(d)}
+      ${companyAlertsPanel(d)}
       <div class="cols">
         <div class="panel"><h2>Headquarters</h2><div id="miniMap" class="minimap"></div><table class="rows">${hq ? loc(hq) : ''}</table>
           ${others.length ? `<h2 style="margin-top:14px">Other locations (${others.length})</h2><table class="rows">${others.slice(0, 50).map(loc).join('')}</table>` : ''}</div>
@@ -668,7 +723,7 @@
       <label class="lbl">Relationship</label>
       <div class="chips" id="bStatus">${st.map((x) => `<button type="button" class="chip st-chip ${start.status.includes(x.key) ? 'on' : ''}" data-v="${x.key}" style="--c:${STATUS_COLORS[x.key]}">${esc(x.label)}</button>`).join('')}</div>
       <label class="lbl">HQ state</label>
-      <div class="chips" id="bStates">${(meta?.states || []).map((x) => `<button type="button" class="chip ${start.states.includes(x) ? 'on' : ''}" data-v="${x}">${x}</button>`).join('')}</div>
+      <div class="chips" id="bStates">${stateChipsHTML(start.states)}</div>
       <label class="lbl" for="bCity">HQ city</label>
       <input id="bCity" class="full" placeholder="Any city, or e.g. Reston, Herndon" value="${esc(start.city)}" autocomplete="off">
       <label class="lbl" for="bZip">HQ ZIP code</label>
@@ -707,7 +762,8 @@
       }, 250);
     };
     const syncNew = () => { $('#bNew').hidden = $('#bList').value !== 'new'; };
-    ['#bStatus', '#bStates'].forEach((id) => { $(id).onclick = (e) => { const b = e.target.closest('.chip'); if (b) { b.classList.toggle('on'); recount(); } }; });
+    $('#bStatus').onclick = (e) => { const b = e.target.closest('.chip'); if (b) { b.classList.toggle('on'); recount(); } };
+    bindStateChips($('#bStates'), recount);
     ['#bCity', '#bZip', '#bMin', '#bMax'].forEach((id) => { $(id).oninput = recount; });
     $('#bList').onchange = syncNew;
     $('#bCancel').onclick = () => dlg.close();
@@ -731,6 +787,79 @@
     syncNew(); recount(); dlg.showModal();
   }
 
+  /* ---------- contract-update notifications ---------- */
+  // Each banker sees updates for the companies assigned to them. "Show" (all, $25K+, ...) is kept per device.
+  const ALERT_MINS = [[0, 'All updates'], [25000, '$25K+'], [100000, '$100K+'], [1000000, '$1M+']];
+  const KIND_LABEL = {'new award': 'New award', modification: 'Modification', deobligation: 'De-obligation', subcontract: 'Subcontract'};
+  const alertMin = () => +store.get('gcp_alert_min', 25000);
+  async function refreshBell() {
+    const badge = $('#bellCount');
+    if (!me) { badge.hidden = true; return; }
+    try {
+      const d = await api(`/api/alerts/count?min=${alertMin()}`);
+      badge.textContent = d.unread > 99 ? '99+' : d.unread; badge.hidden = !d.unread;
+    } catch { badge.hidden = true; }
+  }
+  setInterval(refreshBell, 5 * 60 * 1000);
+  const shortDate = (s) => { if (!s) return ''; const d = new Date(s.length <= 10 ? s + 'T12:00:00' : s); return d.toLocaleDateString(undefined, {month: 'short', day: 'numeric', year: 'numeric'}); };
+  function alertRow(a, withCompany) {
+    const amt = a.amount == null ? '' : money(a.amount);
+    const what = a.kind === 'subcontract'
+      ? `Subcontract from ${esc(title(a.prime_name || 'a prime contractor'))}`
+      : `${esc(KIND_LABEL[a.kind] || a.kind)}${a.mod && a.kind !== 'new award' ? ` <span class="sub">(${esc(a.mod)})</span>` : ''}`;
+    const link = a.award_key ? `https://www.usaspending.gov/award/${encodeURIComponent(a.award_key)}` : '';
+    return `<div class="alert ${a.is_read === 0 ? 'unread' : ''}" data-id="${a.id}">
+      <div class="a-top">${withCompany ? `<a class="a-co" href="#/company/${encodeURIComponent(a.company_id)}">${esc(title(a.company_name || a.company_id))}</a>` : ''}
+        <span class="a-amt ${a.amount < 0 ? 'neg' : ''}">${amt}</span></div>
+      <div class="a-what"><span class="kind k-${esc((a.kind || '').replace(/\s/g, '-'))}">${what}</span> · ${esc(title(a.agency || ''))}</div>
+      ${a.description ? `<div class="a-desc">${esc(a.description.length > 180 ? a.description.slice(0, 180) + '…' : a.description)}</div>` : ''}
+      <div class="a-meta">Action date ${esc(shortDate(a.action_date))} · found ${esc(shortDate(a.found_at))}${a.award_id ? ` · award ${esc(a.award_id)}` : ''}${link ? ` · <a href="${link}" target="_blank" rel="noopener">USAspending</a>` : ''}</div>
+    </div>`;
+  }
+  async function showAlerts() {
+    const v = $('#alertsView');
+    if (!me) {
+      v.innerHTML = `<div class="page-head"><h1>Contract updates</h1></div><p class="empty">Choose who you are to see updates for your companies.<br><br><button class="btn primary" id="alertsWho">Choose banker</button></p>`;
+      $('#alertsWho').onclick = () => chooseBanker().then(() => route());
+      return;
+    }
+    v.innerHTML = '<p class="empty">Loading…</p>';
+    let d;
+    try { d = await api(`/api/alerts?min=${alertMin()}`); } catch (e) { v.innerHTML = `<p class="empty">${esc(e.message)}</p>`; return; }
+    const lc = d.last_check;
+    const checked = d.checking ? 'Checking USAspending now…' : lc ? `Last checked ${new Date(lc.at).toLocaleString()}` : 'Not checked yet';
+    v.innerHTML = `<div class="page-head"><h1>Contract updates</h1>
+        <p class="sub">New awards, modifications and subcontracts for the ${d.watching.toLocaleString()} compan${d.watching === 1 ? 'y' : 'ies'} assigned to ${esc(me.name)}. ${checked}. Checked daily.</p>
+        <div class="head-actions">
+          <select id="alertMin" aria-label="Which updates to show">${ALERT_MINS.map(([v, l]) => `<option value="${v}" ${v === alertMin() ? 'selected' : ''}>${l}</option>`).join('')}</select>
+          <button class="btn small" id="alertsRead" ${d.unread ? '' : 'disabled'}>Mark all read</button>
+          <button class="btn small" id="alertsCheck" ${d.checking ? 'disabled' : ''}>Check now</button>
+        </div></div>
+      <div class="alerts">${d.alerts.map((a) => alertRow(a, true)).join('') ||
+        `<p class="empty">${d.watching ? 'No updates yet at this size. New ones show up here after the daily check.' : 'No companies are assigned to you yet. Assign yourself as account owner on a company page to get updates for it.'}</p>`}</div>
+      <p class="note pad">Defense Department contract actions reach USAspending about 90 days after they’re signed, so for defense work the action date is usually a few months before the date it was found. Subcontracts are reported by the prime contractor.</p>`;
+    $('#alertMin').onchange = () => { store.set('gcp_alert_min', +$('#alertMin').value); refreshBell(); showAlerts(); };
+    $('#alertsRead').onclick = async () => { await api('/api/alerts/read', {method: 'POST', json: {all: true, min: alertMin()}}); refreshBell(); showAlerts(); };
+    $('#alertsCheck').onclick = async () => {
+      $('#alertsCheck').disabled = true;
+      await api('/api/alerts/check', {method: 'POST', json: {}});
+      toast('Checking USAspending for updates. This takes a minute or two.');
+      setTimeout(() => { if (location.hash === '#/alerts') showAlerts(); refreshBell(); }, 60000);
+    };
+    // Opening an update marks it read.
+    v.querySelector('.alerts').onclick = (e) => {
+      const row = e.target.closest('.alert.unread'); if (!row) return;
+      row.classList.remove('unread');
+      api('/api/alerts/read', {method: 'POST', json: {ids: [+row.dataset.id]}}).then(refreshBell).catch(() => {});
+    };
+  }
+  function companyAlertsPanel(d) {
+    const list = d.alerts || [];
+    if (!list.length) return '';
+    return `<div class="panel"><h2>Recent contract updates</h2><div class="alerts compact">${list.slice(0, 10).map((a) => alertRow(a, false)).join('')}</div>
+      <p class="note">Checked daily while this company has an account owner.</p></div>`;
+  }
+
   /* ---------- who is using the app ---------- */
   async function loadBankers() { try { bankers = await api('/api/bankers'); } catch { bankers = []; } }
   function meButton() {
@@ -740,7 +869,7 @@
   }
   function setMe(b) {
     me = b ? {id: b.id, name: b.name} : null;
-    store.set('gcp_banker', me); meButton();
+    store.set('gcp_banker', me); meButton(); refreshBell();
   }
   function newBanker() {
     return ask({title: 'Add a banker', label: 'Name', ok: 'Add banker'}).then(async (name) => {
@@ -841,6 +970,7 @@
     let [, view, arg] = h.split('/');
     view = view || 'list';
     const listLike = ['list', 'mine'].includes(view) || (view === 'lists' && arg);
+    if (view !== 'alerts') $('#alertsView').hidden = true;
     // List and Map are two ways of showing the same search, under one "Search" tab.
     const tab = view === 'list' || view === 'map' ? 'search' : view;
     document.querySelectorAll('.views a').forEach((a) => a.classList.toggle('on', a.dataset.view === tab));
@@ -851,9 +981,12 @@
     $('#mapView').hidden = view !== 'map';
     $('#listsView').hidden = !(view === 'lists' && !arg);
     $('#detailView').hidden = view !== 'company';
-    $('#toolbar').hidden = view === 'company' || (view === 'lists' && !arg);
+    $('#alertsView').hidden = view !== 'alerts';
+    $('#bellBtn').classList.toggle('on', view === 'alerts');
+    $('#toolbar').hidden = view === 'company' || view === 'alerts' || (view === 'lists' && !arg);
     $('#nearBtn').hidden = false;
     if (view === 'company') return showCompany(decodeURIComponent(arg || ''));
+    if (view === 'alerts') return showAlerts();
     if (view === 'lists' && !arg) return showLists();
     lastListHash = h;
     if (view === 'map') { mode = {kind: 'all'}; $('#filterBtn').hidden = false; return loadMap(); }
@@ -867,7 +1000,7 @@
   }
   window.addEventListener('hashchange', route);
   $('#searchTab').href = `#/${store.get('gcp_search_view', 'list')}`;  // Search reopens List or Map, whichever was last used
-  (async () => { meButton(); nearLabel(); await Promise.all([loadMeta(), loadBankers()]);
+  (async () => { meButton(); nearLabel(); refreshBell(); await Promise.all([loadMeta(), loadBankers()]);
     if (me && !bankers.some((b) => b.id === me.id)) setMe(null);  // banker was removed
     filterCount(); route(); })();
 })();

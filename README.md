@@ -6,7 +6,7 @@ rolls them up to the parent company, and shows them as a sortable list and a map
 company's federal dollars by fiscal year (prime vs. sub), locations, agencies, NAICS codes,
 executives and SAM.gov registration contacts.
 
-Prototype states: **DC, MD, VA**. Planned: ME through FL plus PA, DC, WV, AL and TX.
+States: the East Coast from Maine to Florida, plus DC, PA, WV, AL and TX (20 in all; set by `GOVCON_STATES`).
 
 ## How it works
 
@@ -83,3 +83,11 @@ python -m pytest -q tests
 
 Useful settings: `GOVCON_DATA_DIR` (default `./data`), `GOVCON_FIRST_FY` (default 2001),
 `GOVCON_AUTO_REFRESH=0` to stop the server from refreshing on its own, `GOVCON_KEEP_ZIPS=1` to keep raw downloads.
+
+## Contract-update alerts
+
+Every company with an account owner is checked against USAspending once a day (`pipeline/alerts.py`, run as its
+own process after 11:00 UTC). New prime contract actions are found by the date the record last changed, so Defense
+Department actions, which USAspending publishes about 90 days after signing, show up the day they appear.
+Subcontracts are found by subaward date. A company is checked right away when it is first assigned, going back 3 months. Each banker sees
+their own updates under the bell icon; "Show" ($25K+ by default) is remembered on each device.

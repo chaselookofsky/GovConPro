@@ -12,14 +12,14 @@ services:
     disk:
       name: govcon-data
       mountPath: /var/data
-      sizeGB: 5              # $0.25/GB/month; holds the database and downloads in progress
+      sizeGB: 10             # $0.25/GB/month; ~1.5 GB database for 20 states + room for updates and downloads
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.7
       - key: GOVCON_DATA_DIR
         value: /var/data
       - key: GOVCON_STATES
-        value: DC,MD,VA      # add more later, e.g. DC,MD,VA,PA,DE,NJ,...
+        value: ME,NH,VT,MA,RI,CT,NY,NJ,PA,DE,MD,DC,VA,WV,NC,SC,GA,FL,AL,TX
       - key: APP_ACCESS_CODE
         sync: false          # you type this in Render: the password to open the app
       - key: SAM_API_KEY

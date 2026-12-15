@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 
 from app import crm
-from pipeline import config, db, run, sam
+from pipeline import alerts, config, db, run, sam
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
 log = logging.getLogger("server")
@@ -26,6 +26,7 @@ STATIC = Path(__file__).parent / "static"
 ACCESS_CODE = os.environ.get("APP_ACCESS_CODE", "")
 COOKIE = "gcp_access"
 AUTO_REFRESH = os.environ.get("GOVCON_AUTO_REFRESH", "1") == "1"
+ALERT_HOUR_UTC = int(os.environ.get("GOVCON_ALERT_HOUR_UTC", "11"))
 REFRESH_DAYS = int(os.environ.get("GOVCON_REFRESH_DAYS", "7"))
 # Basemap. OpenStreetMap's own tiles need no key and suit a small team. For heavier use, set MAP_TILE_URL to a
 # keyed provider (e.g. MapTiler or Stadia) and MAP_TILE_ATTRIBUTION to its credit line.
@@ -258,14 +259,29 @@ def companies(request: Request):
     return {"total": total[0], "area_prime_latest": total[1] or 0, "area_sub_latest": total[2] or 0, "rows": out}
 
 
+MAP_LIMIT = int(os.environ.get("GOVCON_MAP_LIMIT", "6000"))
+
+
 @app.get("/api/map")
 def map_points(request: Request):
     q = dict(request.query_params)
     where, args = _where(q, _me(request))
     where = (where + " AND " if where else "WHERE ") + "lat IS NOT NULL"
-    rows = con().execute(f"SELECT companies.id, name, lat, lon, rev_latest, size_band, {STATUS_SQL} status FROM {FROM} {where} "
-                         f"ORDER BY rev_latest DESC LIMIT 20000", args).fetchall()
-    return [[r["id"], r["name"], r["lat"], r["lon"], r["rev_latest"], r["size_band"], r["status"]] for r in rows]
+    # The map asks only for the area on screen ("view" = south,west,north,east). If an area holds more
+    # companies than a phone can draw smoothly, send the largest ones and say how many there are in all.
+    if q.get("view"):
+        try:
+            s, w, n, e = (float(x) for x in q["view"].split(","))
+            where += " AND lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?"
+            args = args + [s, n, w, e]
+        except ValueError:
+            pass
+    c = con()
+    total = c.execute(f"SELECT COUNT(*) FROM {FROM} {where}", args).fetchone()[0]
+    rows = c.execute(f"SELECT companies.id, name, lat, lon, rev_latest, size_band, {STATUS_SQL} status FROM {FROM} {where} "
+                     f"ORDER BY rev_latest DESC LIMIT ?", args + [MAP_LIMIT]).fetchall()
+    return {"total": total, "limit": MAP_LIMIT,
+            "points": [[r["id"], r["name"], r["lat"], r["lon"], r["rev_latest"], r["size_band"], r["status"]] for r in rows]}
 
 
 @app.get("/api/companies/{cid}")
@@ -287,6 +303,7 @@ def company(cid: str):
         f"SELECT name, MAX(last_date) last_date FROM officers WHERE uei IN ({','.join('?' * len(ueis))}) "
         f"GROUP BY name ORDER BY last_date DESC LIMIT 15", ueis)] if ueis else []
     d["sam"] = sam.get(c, d["hq_uei"])
+    d["alerts"] = alerts.for_company(c, cid)
     d["sam_available"] = bool(config.SAM_API_KEY) and sam.requests_left(c) > 0
     d["relationship"] = crm.relationship(c, cid)
     d["history"] = crm.history(c, cid)
@@ -379,6 +396,9 @@ async def put_relationship(cid: str, req: Request):
     me = _me(req)
     rel = _rule(crm.set_relationship, con(), cid, b.get("status"), owner_id=b.get("owner_id"), note=b.get("note"),
                 changed_by=me["id"] if me else None)
+    # A newly assigned company gets its first contract-update check right away instead of tomorrow.
+    if AUTO_REFRESH and rel and rel.get("owner_id") and not con().execute("SELECT 1 FROM alert_watch WHERE company_id=?", (cid,)).fetchone():
+        alerts.start_background(cid)
     return {"relationship": rel, "history": crm.history(con(), cid)}
 
 
@@ -445,6 +465,47 @@ def list_remove(lid: int, cid: str):
     return {"ok": True}
 
 
+# ---- contract-update alerts for the banker using the app ----
+def _need_me(req: Request):
+    me = _me(req)
+    if not me:
+        raise HTTPException(400, "Choose who you are first (tap the person icon at the top).")
+    return me
+
+
+@app.get("/api/alerts")
+def alerts_list(request: Request):
+    me = _need_me(request)
+    q = dict(request.query_params)
+    c = con()
+    mine = c.execute("SELECT COUNT(*) FROM relationships WHERE owner_id=? AND status != 'archive'", (me["id"],)).fetchone()[0]
+    return {"alerts": alerts.for_banker(c, me["id"], q.get("min", 0), q.get("unread") == "1"),
+            "unread": alerts.unread_count(c, me["id"], q.get("min", 0)), "watching": mine,
+            "last_check": alerts.last_check(c), "checking": alerts.running()}
+
+
+@app.get("/api/alerts/count")
+def alerts_count(request: Request):
+    me = _me(request)
+    if not me:
+        return {"unread": 0}
+    return {"unread": alerts.unread_count(con(), me["id"], request.query_params.get("min", 0))}
+
+
+@app.post("/api/alerts/read")
+async def alerts_read(request: Request):
+    me = _need_me(request)
+    body = await request.json()
+    n = alerts.mark_read(con(), me["id"], None if body.get("all") else body.get("ids") or [], body.get("min", 0))
+    return {"marked": n}
+
+
+@app.post("/api/alerts/check")
+async def alerts_check(request: Request):
+    body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
+    return {"started": alerts.start_background(body.get("company_id"))}
+
+
 @app.post("/api/admin/refresh")
 def admin_refresh():
     if not run.start_background():
@@ -463,6 +524,12 @@ def _scheduler():
             due = not last or datetime.fromisoformat(last) < datetime.now(timezone.utc) - timedelta(days=REFRESH_DAYS)
             if due and run.start_background():
                 log.info("started scheduled refresh in a separate process")
+            # Contract-update alerts once a day, after USAspending's overnight load (11:00 UTC = 6am Eastern).
+            now = datetime.now(timezone.utc)
+            lc = alerts.last_check(c)
+            if now.hour >= ALERT_HOUR_UTC and (not lc or lc.get("at", "")[:10] != now.date().isoformat()):
+                if alerts.start_background():
+                    log.info("started daily contract-update check")
             today = datetime.now().date()
             if last_sam_day != today and not run.is_running():
                 sam.enrich(c)
