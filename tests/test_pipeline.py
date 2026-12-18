@@ -128,3 +128,21 @@ def test_api(env, monkeypatch):
         m = c.get("/api/map").json()
         assert m["total"] == 3 and len(m["points"]) == 3
         assert c.get("/api/map?view=0,-80,1,-79").json()["total"] == 0
+
+
+def test_refresh_due_when_states_added(env, monkeypatch):
+    """After the weekly refresh has run, adding states must still start a load right away."""
+    from datetime import datetime, timezone
+    from pipeline import config, db
+    import app.server as server
+    importlib.reload(server)
+    con = env
+    monkeypatch.setattr(config, "FIRST_FY", 2025)
+    monkeypatch.setattr(config, "STATES", ["VA"])
+    con.execute("INSERT OR REPLACE INTO loaded_files (src, state, fy) VALUES ('VA_FY2026.zip', 'VA', 2026)")
+    con.commit()
+    db.set_meta(con, "last_refresh", datetime.now(timezone.utc).isoformat())
+    assert server.refresh_due(con) == (False, "")
+    monkeypatch.setattr(config, "STATES", ["VA", "PA"])
+    due, why = server.refresh_due(con)
+    assert due and why == "2 state-years not loaded yet"
