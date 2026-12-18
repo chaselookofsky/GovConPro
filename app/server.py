@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 
 from app import crm
-from pipeline import alerts, config, db, run, sam
+from pipeline import alerts, download, config, db, run, sam
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
 log = logging.getLogger("server")
@@ -518,16 +518,30 @@ def admin_refresh():
 
 
 # ---- background schedule: weekly data refresh, daily SAM.gov enrichment ----
+def refresh_due(c):
+    """A refresh is due weekly, and also whenever a state in GOVCON_STATES still has years that were never
+    loaded (for example right after new states are added), so they don't wait for the weekly cycle."""
+    last = db.get_meta(c, "last_refresh")
+    if not last:
+        return True, "first load"
+    loaded = {r[0] for r in c.execute("SELECT src FROM loaded_files")}
+    missing = download.plan(loaded=loaded, refresh_recent=False)
+    if missing:
+        return True, f"{len(missing)} state-years not loaded yet"
+    if datetime.fromisoformat(last) < datetime.now(timezone.utc) - timedelta(days=REFRESH_DAYS):
+        return True, "weekly refresh"
+    return False, ""
+
+
 def _scheduler():
     time.sleep(5)
     last_sam_day = None
     while True:
         try:
             c = db.connect()
-            last = db.get_meta(c, "last_refresh")
-            due = not last or datetime.fromisoformat(last) < datetime.now(timezone.utc) - timedelta(days=REFRESH_DAYS)
+            due, why = refresh_due(c)
             if due and run.start_background():
-                log.info("started scheduled refresh in a separate process")
+                log.info("started refresh in a separate process: %s", why)
             # Contract-update alerts once a day, after USAspending's overnight load (11:00 UTC = 6am Eastern).
             now = datetime.now(timezone.utc)
             lc = alerts.last_check(c)
