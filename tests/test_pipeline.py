@@ -69,6 +69,7 @@ def env(tmp_path, monkeypatch):
         prime("CHILD000001", "ACME FEDERAL LLC", "250000", parent="PARENT00001", parent_name="ACME HOLDINGS INC", zip_="20001"),
         prime("CHILD000001", "ACME FEDERAL LLC", "-50000", parent="PARENT00001", parent_name="ACME HOLDINGS INC", zip_="20001"),
         prime("SOLO0000001", "SOLO CO", "100", fy="2024", date="2024-02-01"),
+        prime("OLDCO000001", "OLD CO", "5000", fy="2019", date="2019-02-01"),  # nothing in the last 3 FYs
         prime("", "MISCELLANEOUS FOREIGN AWARDEES", "9999999"),
     ], [
         sub("SUBONLY0001", "TINY SUB LLC", "40000"),
@@ -146,3 +147,36 @@ def test_refresh_due_when_states_added(env, monkeypatch):
     monkeypatch.setattr(config, "STATES", ["VA", "PA"])
     due, why = server.refresh_due(con)
     assert due and why == "2 state-years not loaded yet"
+
+
+def test_auto_archive(env, monkeypatch):
+    """Companies with no federal dollars in the last 3 fiscal years are archived unless a banker says otherwise."""
+    con = env
+    flags = dict(con.execute("SELECT id, active3 FROM companies").fetchall())
+    assert flags["OLDCO000001"] == 0 and flags["SOLO0000001"] == 1 and flags["PARENT00001"] == 1
+    import app.server as server
+    importlib.reload(server)
+    from fastapi.testclient import TestClient
+    with TestClient(server.app) as c:
+        assert c.get("/api/companies").json()["total"] == 3                      # hidden from everyday views
+        arch = c.get("/api/companies?status=archive").json()
+        assert [r["id"] for r in arch["rows"]] == ["OLDCO000001"] and arch["rows"][0]["status"] == "archive"
+        meta = c.get("/api/meta").json()
+        assert meta["companies"] == 3 and meta["archived"] == 1 and meta["archived_auto"] == 1
+        assert meta["by_state"] == {"VA": 2, "MD": 1}
+        # a banker's designation overrides the automatic archive
+        con.execute("INSERT INTO relationships (company_id, status) VALUES ('OLDCO000001', 'uqp')")
+        con.commit()
+        assert c.get("/api/companies").json()["total"] == 4
+        assert c.get("/api/meta").json()["archived"] == 0
+
+
+def test_migration_sets_active3(env):
+    """A database created before active3 existed gets the column filled in on connect."""
+    from pipeline import db
+    con = env
+    con.execute("UPDATE companies SET active3 = 1")
+    con.execute("DELETE FROM meta WHERE key = 'active3_v'")
+    con.commit()
+    con2 = db.connect()
+    assert con2.execute("SELECT active3 FROM companies WHERE id='OLDCO000001'").fetchone()[0] == 0

@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS companies (id TEXT PRIMARY KEY, name TEXT, hq_uei TEX
     total_prime REAL, total_sub REAL, latest_fy INTEGER, rev_latest REAL, prime_latest REAL, sub_latest REAL,
     rev_prior REAL, rev_peak REAL, first_fy INTEGER, last_fy INTEGER, n_locations INTEGER,
     small INTEGER, woman INTEGER, veteran INTEGER, sdvosb INTEGER, c8a INTEGER, hubzone INTEGER, minority INTEGER,
-    top_naics TEXT, top_agency TEXT, size_band TEXT);
+    top_naics TEXT, top_agency TEXT, size_band TEXT, active3 INTEGER DEFAULT 1);
 CREATE TABLE IF NOT EXISTS company_fy (id TEXT, fy INTEGER, prime REAL, sub REAL, PRIMARY KEY (id, fy));
 CREATE TABLE IF NOT EXISTS company_locations (id TEXT, uei TEXT, name TEXT, address TEXT, city TEXT, state TEXT,
     zip TEXT, lat REAL, lon REAL, prime REAL, sub REAL, is_hq INTEGER);
@@ -84,7 +84,34 @@ def connect(path=None) -> sqlite3.Connection:
     con = sqlite3.connect(path, timeout=60, check_same_thread=False)
     con.row_factory = sqlite3.Row
     con.executescript(SCHEMA)
+    _migrate(con)
     return con
+
+
+def _migrate(con):
+    """Bring an existing database up to date with columns added after it was created."""
+    try:
+        cols = {r[1] for r in con.execute("PRAGMA table_info(companies)")}
+        if "active3" not in cols:
+            con.execute("ALTER TABLE companies ADD COLUMN active3 INTEGER DEFAULT 1")
+            con.commit()
+        if get_meta(con, "active3_v") != "1":
+            set_active3(con)
+            set_meta(con, "active3_v", "1")
+    except sqlite3.OperationalError as e:  # e.g. a data refresh holds the write lock; try again next time
+        if "locked" not in str(e):
+            raise
+
+
+def set_active3(con, latest_fy=None):
+    """active3 = 1 if the company had federal dollars in any of the last 3 complete fiscal years or the
+    current year so far. Companies without it are archived automatically (see STATUS_SQL in the server)."""
+    if latest_fy is None:
+        latest_fy = int(get_meta(con, "latest_fy", config.current_fy() - 1))
+    con.execute("""UPDATE companies SET active3 = EXISTS (
+                       SELECT 1 FROM company_fy f WHERE f.id = companies.id AND f.fy >= ? AND f.prime + f.sub > 0)""",
+                (latest_fy - 2,))
+    con.commit()
 
 
 def set_meta(con, key, value):
