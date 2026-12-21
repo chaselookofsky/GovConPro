@@ -19,7 +19,7 @@ services:
       - key: GOVCON_DATA_DIR
         value: /var/data
       - key: GOVCON_STATES
-        value: ME,NH,VT,MA,RI,CT,NY,NJ,PA,DE,MD,DC,VA,WV,NC,SC,GA,FL,AL,TX
+        value: ME,NH,VT,MA,RI,CT,NY,NJ,PA,DE,MD,DC,VA,WV,NC,SC,GA,FL,AL,MS,LA,TX
       - key: APP_ACCESS_CODE
         sync: false          # you type this in Render: the password to open the app
       - key: SAM_API_KEY
