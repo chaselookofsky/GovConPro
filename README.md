@@ -6,7 +6,7 @@ rolls them up to the parent company, and shows them as a sortable list and a map
 company's federal dollars by fiscal year (prime vs. sub), locations, agencies, NAICS codes,
 executives and SAM.gov registration contacts.
 
-States: the East Coast from Maine to Florida, plus DC, PA, WV, AL and TX (20 in all; set by `GOVCON_STATES`).
+States: the East Coast from Maine to Florida, plus DC, PA, WV, AL, MS, LA and TX (22 in all; set by `GOVCON_STATES`).
 
 ## How it works
 

@@ -110,7 +110,7 @@
   }
   // States grouped by region, each with a button that selects or clears the whole region.
   const REGIONS = [['Capital region', ['DC', 'MD', 'VA']], ['Northeast', ['ME', 'NH', 'VT', 'MA', 'RI', 'CT', 'NY', 'NJ', 'PA', 'DE']],
-    ['Southeast', ['WV', 'NC', 'SC', 'GA', 'FL', 'AL']], ['Texas', ['TX']]];
+    ['Southeast', ['WV', 'NC', 'SC', 'GA', 'FL']], ['Gulf South', ['AL', 'MS', 'LA', 'TX']]];
   function stateChipsHTML(selected) {
     const have = meta?.states || [];
     const groups = REGIONS.map(([n, sts]) => [n, sts.filter((x) => have.includes(x))]).filter(([, sts]) => sts.length);
@@ -256,7 +256,7 @@
   /* ---------- coverage metrics on the Search tab ---------- */
   const STATE_NAMES = {ME: 'Maine', NH: 'New Hampshire', VT: 'Vermont', MA: 'Massachusetts', RI: 'Rhode Island', CT: 'Connecticut',
     NY: 'New York', NJ: 'New Jersey', PA: 'Pennsylvania', DE: 'Delaware', MD: 'Maryland', DC: 'District of Columbia', VA: 'Virginia',
-    WV: 'West Virginia', NC: 'North Carolina', SC: 'South Carolina', GA: 'Georgia', FL: 'Florida', AL: 'Alabama', TX: 'Texas'};
+    WV: 'West Virginia', NC: 'North Carolina', SC: 'South Carolina', GA: 'Georgia', FL: 'Florida', AL: 'Alabama', MS: 'Mississippi', LA: 'Louisiana', TX: 'Texas'};
   let coverageOpen = false;
   function coverage() {
     const el = $('#coverage');
