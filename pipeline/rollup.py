@@ -53,7 +53,7 @@ def _is_placeholder(name):
 
 COMPANY_COLS = ["id", "name", "hq_uei", "hq_inferred", "address", "city", "state", "zip", "county", "lat", "lon",
                 "total_prime", "total_sub", "latest_fy", "rev_latest", "prime_latest", "sub_latest", "rev_prior",
-                "rev_peak", "first_fy", "last_fy", "n_locations", *FLAGS, "top_naics", "top_agency", "size_band"]
+                "rev_peak", "first_fy", "last_fy", "n_locations", *FLAGS, "top_naics", "top_agency", "size_band", "active3"]
 
 
 def rebuild(con):
@@ -140,6 +140,8 @@ def rebuild(con):
                 "first_fy": fys[0] if fys else None, "last_fy": fys[-1] if fys else None, "n_locations": len(members),
                 **flags, "top_naics": "", "top_agency": "",
                 "size_band": size_band(max(rev(latest_fy), rev(latest_fy - 1), rev(latest_fy - 2))),
+                # Federal dollars in any of the last 3 complete fiscal years or the current one so far.
+                "active3": int(any(fy >= latest_fy - 2 and p + s > 0 for fy, (p, s) in years.items())),
             })
             for m in members:
                 la, lo = geocode_zip(m["zip"])
@@ -157,6 +159,7 @@ def rebuild(con):
                                    ORDER BY amount DESC LIMIT 1), '')""")
     con.executescript("DROP TABLE IF EXISTS temp.ufy; DROP TABLE IF EXISTS temp.rt;")
     db.set_meta(con, "latest_fy", latest_fy)
+    db.set_meta(con, "active3_v", "1")
     log.info("rebuilt %d companies", n)
     return n
 

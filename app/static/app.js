@@ -281,6 +281,7 @@
         <span class="cv-status">${esc(status)}</span><span class="cv-caret">${coverageOpen ? 'Hide states ▴' : 'States ▾'}</span></button>
       <div class="cv-body" ${coverageOpen ? '' : 'hidden'}>${tiles}
         <p class="note">Counts are organizations headquartered in each state, after rolling subsidiaries up to their parent company.
+        They leave out ${(meta.archived || 0).toLocaleString()} archived companies${meta.archived_auto ? `, ${meta.archived_auto.toLocaleString()} of them archived automatically for having no federal contract dollars in FY${meta.active_since_fy} or later` : ''}; pick Archive under Filters to see them.
         ${outside ? `${outside.toLocaleString()} more have their HQ outside these states but work here. ` : ''}Tap a state to search only its companies; tap it again to clear.</p></div>`;
     $('#cvToggle').onclick = () => { coverageOpen = !coverageOpen; coverage(); if (!$('#mapView').hidden) sizeMap(); };
     el.querySelector('.cv-body').onclick = (e) => {
@@ -552,13 +553,16 @@
   function relPanel(d) {
     const r = d.relationship, el = $('#relPanel');
     const when = (t) => t ? new Date(t).toLocaleDateString([], {month: 'short', day: 'numeric', year: 'numeric'}) : '';
-    const hist = (d.history || []).map((h) => `<li><b>${h.status ? esc(statusLabel(h.status)) : 'Reset to UQP'}</b>${h.owner_name ? ` · ${esc(h.owner_name)}` : ''}
+    const hist = (d.history || []).map((h) => `<li><b>${h.status ? esc(statusLabel(h.status)) : 'Reset to default'}</b>${h.owner_name ? ` · ${esc(h.owner_name)}` : ''}
       <span class="sub">${esc(when(h.changed_at))}${h.changed_by_name ? ` by ${esc(h.changed_by_name)}` : ''}</span>${h.note ? `<div class="hnote">${esc(h.note)}</div>` : ''}</li>`).join('');
     el.innerHTML = `<h2>Relationship</h2>
       ${r ? `<div class="rel-now">${statusTag(r.status)}${r.owner_name ? `<span class="owner">Account owner: <b>${esc(r.owner_name)}</b></span>` : '<span class="owner sub">No account owner</span>'}</div>
         ${r.note ? `<p class="rel-note">${esc(r.note)}</p>` : ''}
         <p class="note">Set ${esc(when(r.updated_at))}${r.updated_by_name ? ` by ${esc(r.updated_by_name)}` : ''}.</p>`
-        : `<div class="rel-now">${statusTag('uqp')}<span class="owner sub">Default · no account owner</span></div>`}
+        : d.active3 === 0
+          ? `<div class="rel-now">${statusTag('archive')}<span class="owner sub">Archived automatically · no account owner</span></div>
+             <p class="rel-note">No federal contract dollars in FY${(meta?.active_since_fy || (d.latest_fy - 2))} or later. This company goes back to UQP by itself if it wins new federal work, or set a designation to keep working it.</p>`
+          : `<div class="rel-now">${statusTag('uqp')}<span class="owner sub">Default · no account owner</span></div>`}
       <button class="btn primary small" id="relEdit">${r ? 'Change' : 'Set relationship'}</button>
       ${hist ? `<details class="hist"><summary>History (${d.history.length})</summary><ul>${hist}</ul></details>` : ''}`;
     $('#relEdit').onclick = () => editRelationship(d);
@@ -580,7 +584,7 @@
       <label class="lbl" for="relNote">Note <span class="req" id="noteReq" hidden></span></label>
       <textarea id="relNote" rows="3" placeholder="Optional"></textarea>
       <p class="err" id="relErr"></p>
-      <div class="sheet-foot">${r.status ? '<button type="button" class="btn ghost" id="relClear">Reset to UQP</button>' : '<span></span>'}
+      <div class="sheet-foot">${r.status ? '<button type="button" class="btn ghost" id="relClear">Reset to default</button>' : '<span></span>'}
         <button type="button" class="btn ghost" id="relCancel">Cancel</button><button type="submit" class="btn primary" id="relSave">Save</button></div>
     </form>`;
     const sel = $('#relOwner'), note = $('#relNote'), err = $('#relErr');
@@ -611,7 +615,7 @@
       try {
         const res = await api(`/api/companies/${encodeURIComponent(d.id)}/relationship`, {method: 'PUT', json: payload});
         d.relationship = res.relationship; d.history = res.history; dlg.close(); relPanel(d);
-        toast(payload.status ? `Marked as ${statusLabel(payload.status)}` : 'Reset to UQP');
+        toast(payload.status ? `Marked as ${statusLabel(payload.status)}` : 'Reset to default');
       } catch (e) { err.textContent = e.message; }
     };
     if ($('#relClear')) $('#relClear').onclick = () => save({status: null});

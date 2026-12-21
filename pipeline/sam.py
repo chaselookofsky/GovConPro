@@ -109,7 +109,7 @@ def queue(con, limit=BATCH, exclude=()):
     cutoff = (datetime.now(timezone.utc) - timedelta(days=STALE_DAYS)).isoformat()
     rows = con.execute(
         """SELECT c.hq_uei FROM companies c LEFT JOIN sam_entities s ON s.uei = c.hq_uei
-           WHERE (s.uei IS NULL OR s.fetched_at < ?) AND c.size_band != '$2B+'
+           WHERE (s.uei IS NULL OR s.fetched_at < ?) AND c.size_band != '$2B+' AND COALESCE(c.active3, 1) = 1
              AND c.hq_uei NOT LIKE 'DUNS:%' AND c.hq_uei NOT LIKE 'NAME:%'
            ORDER BY c.rev_latest DESC LIMIT ?""", (cutoff, limit + len(exclude))).fetchall()
     return [r[0] for r in rows if r[0] not in exclude][:limit]

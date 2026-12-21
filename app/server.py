@@ -103,9 +103,16 @@ def meta():
         "states": config.STATES,
         "loaded": {r["state"]: {"first_fy": r["a"], "last_fy": r["b"], "files": r["n"]} for r in files},
         "latest_fy": int(db.get_meta(c, "latest_fy", config.current_fy() - 1)),
-        "companies": c.execute("SELECT COUNT(*) FROM companies").fetchone()[0],
-        # Organizations by HQ state, and how many fiscal-year files each state needs when fully loaded.
-        "by_state": {r[0] or "": r[1] for r in c.execute("SELECT state, COUNT(*) FROM companies GROUP BY state")},
+        # Dashboard totals count companies that aren't archived (by a banker or automatically for having
+        # no federal dollars in the last 3 fiscal years); archived ones are reported separately.
+        "companies": c.execute(f"SELECT COUNT(*) FROM {FROM} WHERE {STATUS_SQL} <> 'archive'").fetchone()[0],
+        "archived": c.execute(f"SELECT COUNT(*) FROM {FROM} WHERE {STATUS_SQL} = 'archive'").fetchone()[0],
+        "archived_auto": c.execute("SELECT COUNT(*) FROM companies LEFT JOIN relationships r ON r.company_id = companies.id "
+                                   "WHERE r.status IS NULL AND companies.active3 = 0").fetchone()[0],
+        "active_since_fy": int(db.get_meta(c, "latest_fy", config.current_fy() - 1)) - 2,
+        # Organizations by HQ state (not archived), and how many fiscal-year files each state needs when fully loaded.
+        "by_state": {r[0] or "": r[1] for r in c.execute(
+            f"SELECT state, COUNT(*) FROM {FROM} WHERE {STATUS_SQL} <> 'archive' GROUP BY state")},
         "first_fy": config.FIRST_FY, "current_fy": config.current_fy(),
         "files_per_state": config.current_fy() - config.FIRST_FY + 1,
         "last_refresh": db.get_meta(c, "last_refresh"),
@@ -124,7 +131,11 @@ SORTS = {"rev_latest": "rev_latest", "rev_prior": "rev_prior", "rev_peak": "rev_
 FLAG_COLS = {"small", "woman", "veteran", "sdvosb", "c8a", "hubzone", "minority"}
 BANDS = ["Under $1M", "$1-10M", "$10-50M", "$50-250M", "$250M-2B", "$2B+"]
 FROM = "companies LEFT JOIN relationships r ON r.company_id = companies.id"
-STATUS_SQL = f"COALESCE(r.status, '{crm.DEFAULT_STATUS}')"  # undesignated companies are UQP
+# A company nobody has designated is UQP, or Archive if it had no federal dollars in the last 3 fiscal years
+# (companies.active3 = 0). That auto-archive lifts by itself if the company wins new work, and any designation
+# a banker sets (even UQP) overrides it.
+STATUS_SQL = (f"COALESCE(r.status, CASE WHEN COALESCE(companies.active3, 1) = 1 THEN '{crm.DEFAULT_STATUS}' "
+              f"ELSE 'archive' END)")
 MILES_PER_DEG = 69.05
 
 
